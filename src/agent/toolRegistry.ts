@@ -1,3 +1,5 @@
+import { compactContextRefs } from "../core/contextManager";
+import { scopeAllowsRef } from "../host/searchScope";
 import {
   ContextEnvelope,
   EvidenceBudgetState,
@@ -94,7 +96,9 @@ export class ToolRegistry {
   private turnOwner?: { conversationID: string; userID: string };
   private deliveredKeys = new Set<string>();
   private turnDeliveredKeys = new Set<string>();
+  private planPreviewKeys = new Set<string>();
   private resumedPaging = false;
+  private scopeSignature?: string;
   private refreshPendingPage = false;
   private fulltextDeferred = false;
   private exactTitlesResolved = false;
@@ -109,9 +113,11 @@ export class ToolRegistry {
     userID: string,
     previousUserID: string | undefined,
     resume: boolean,
+    scopeItemKeys?: string[],
   ): boolean {
     const keep =
       resume &&
+      this.scopeSignature === JSON.stringify(scopeItemKeys) &&
       this.turnOwner?.conversationID === conversationID &&
       this.turnOwner.userID === previousUserID &&
       Boolean(this.activePlan);
@@ -120,6 +126,7 @@ export class ToolRegistry {
           plan: this.activePlan,
           remaining: this.remainingCandidates,
           delivered: new Set(this.deliveredKeys),
+          planPreviews: new Set(this.planPreviewKeys),
           poolKeys: new Set(this.poolKeys),
           deferred: this.fulltextDeferred,
           exactTitlesResolved: this.exactTitlesResolved,
@@ -127,10 +134,12 @@ export class ToolRegistry {
       : undefined;
     this.clearSources();
     this.turnOwner = { conversationID, userID };
+    this.scopeSignature = JSON.stringify(scopeItemKeys);
     if (snapshot) {
       this.activePlan = snapshot.plan;
       this.remainingCandidates = snapshot.remaining;
       this.deliveredKeys = snapshot.delivered;
+      this.planPreviewKeys = snapshot.planPreviews;
       this.poolKeys = snapshot.poolKeys;
       this.fulltextDeferred = snapshot.deferred;
       this.exactTitlesResolved = snapshot.exactTitlesResolved;
@@ -140,18 +149,24 @@ export class ToolRegistry {
     return Boolean(snapshot);
   }
 
+  candidateCounts() {
+    return {
+      previewed: [...this.poolKeys].filter((key) => this.planPreviewKeys.has(key))
+        .length,
+      total: this.poolKeys.size,
+      turnUnique: this.turnDeliveredKeys.size,
+    };
+  }
+
   coverageSummary() {
+    const { previewed } = this.candidateCounts();
     return {
       deliveredUniqueThisTurn: this.turnDeliveredKeys.size,
       deliveredUniqueInSession: this.deliveredKeys.size,
       remainingCandidates: this.remainingCandidates.length,
       candidatePoolTotal: this.poolKeys.size,
-      reviewedInCurrentPool: [...this.poolKeys].filter((key) =>
-        this.deliveredKeys.has(key),
-      ).length,
-      previewedInCurrentPool: [...this.poolKeys].filter((key) =>
-        this.deliveredKeys.has(key),
-      ).length,
+      reviewedInCurrentPool: previewed,
+      previewedInCurrentPool: previewed,
       abstractsWithDeliveredText: new Set(
         [...this.sourceWhitelist.values()]
           .filter((source) => source.field === "abstract" && source.snippet)
@@ -166,7 +181,7 @@ export class ToolRegistry {
       resumedPaging: this.resumedPaging,
       scope: "bounded candidate pool, never the entire library",
       instruction:
-        "Use these exact unique counts, not requested page sizes. reviewedInCurrentPool is a legacy alias for previewedInCurrentPool, not full reading or method verification. Abstract/fulltext counts mean text delivered, not all claims verified. Even an exhausted candidate pool cannot prove library-wide uniqueness or absence. A restarted search is not continuation of an old pool.",
+        "The application appends exact candidate counts to the answer. Omit candidate totals and page arithmetic from prose. previewedInCurrentPool is scoped to this plan; deliveredUniqueThisTurn spans all plans in this turn. Previews are not verification. An exhausted pool cannot prove library-wide absence.",
     };
   }
 
@@ -558,6 +573,7 @@ export class ToolRegistry {
     this.turnOwner = undefined;
     this.deliveredKeys.clear();
     this.turnDeliveredKeys.clear();
+    this.planPreviewKeys.clear();
     this.resumedPaging = false;
     this.refreshPendingPage = false;
     this.fulltextDeferred = false;
@@ -595,6 +611,27 @@ export class ToolRegistry {
   async execute(call: ToolCall, context: ToolExecutionContext): Promise<ToolResult> {
     try {
       const args = ensureObject(call.arguments);
+      const allowed = context.context?.scopeItemKeys
+        ? new Set(context.context?.scopeItemKeys)
+        : undefined;
+      if (allowed) {
+        if (["list_feeds", "read_feed_items"].includes(call.name))
+          throw new Error("Switch to My Library scope before reading feeds.");
+        for (const ref of [
+          args.ref,
+          ...(Array.isArray(args.refs) ? args.refs : []),
+          ...(Array.isArray(args.attachments) ? args.attachments : []),
+        ].filter(Boolean)) {
+          if (!scopeAllowsRef(parseRef(ref), allowed))
+            throw new Error("Requested item is outside the selected search scope.");
+        }
+        context = {
+          ...context,
+          previousItems: context.previousItems?.filter((ref) =>
+            scopeAllowsRef(ref, allowed),
+          ),
+        };
+      }
       switch (call.name) {
         case "request_clarification": {
           const question =
@@ -681,7 +718,12 @@ export class ToolRegistry {
         case "search_authors": {
           if (!Array.isArray(args.names)) throw new Error("Author names required");
           const offset = args.offset ?? 0;
-          const page = await this.direct.authors(args.names, args.match, offset);
+          const page = await this.direct.authors(
+            args.names,
+            args.match,
+            offset,
+            context.context?.scopeItemKeys,
+          );
           const read = this.directResult(
             call,
             page.records,
@@ -722,6 +764,7 @@ export class ToolRegistry {
             key,
             args.includeSubcollections === true,
             offset,
+            context.context?.scopeItemKeys,
           );
           const read = this.directResult(
             call,
@@ -1002,7 +1045,11 @@ export class ToolRegistry {
             ["known_item", "remembered_item"].includes(this.activePlan.intent || "") &&
             this.planRevisionCount === 0;
           const found = await this.retriever.searchLibrary(
-            { ...this.activePlan, limit: 50 },
+            {
+              ...this.activePlan,
+              limit: 50,
+              scopeItemKeys: context.context?.scopeItemKeys,
+            },
             context.userQuery,
             {
               deferFulltext: fast,
@@ -1014,6 +1061,7 @@ export class ToolRegistry {
           );
           this.fulltextDeferred = found.discovery?.fulltextDeferred === true;
           this.exactTitlesResolved = found.discovery?.exactTitleResolved === true;
+          this.planPreviewKeys.clear();
           this.poolKeys = new Set(
             found.items.map((item) => `${item.item.libraryID}:${item.item.itemKey}`),
           );
@@ -1094,7 +1142,11 @@ export class ToolRegistry {
               "Fulltext discovery already completed",
             );
           const found = await this.retriever.searchLibrary(
-            { ...this.activePlan, limit: 50 },
+            {
+              ...this.activePlan,
+              limit: 50,
+              scopeItemKeys: context.context?.scopeItemKeys,
+            },
             context.userQuery,
           );
           this.fulltextDeferred = false;
@@ -1211,7 +1263,10 @@ export class ToolRegistry {
         case "search_library": {
           const query = this.requirePlan(args.planID);
           query.limit = Math.min(query.limit, 18);
-          const found = await this.retriever.searchLibrary(query, context.userQuery);
+          const found = await this.retriever.searchLibrary(
+            { ...query, scopeItemKeys: context.context?.scopeItemKeys },
+            context.userQuery,
+          );
           // Each model-directed recall revision defines a new candidate set.
           // Keeping earlier candidates here would let stale, weak matches leak
           // into the bounded full-text verification stage.
@@ -1232,7 +1287,7 @@ export class ToolRegistry {
           query.limit = Math.min(query.limit, 18);
           const candidates = this.topCandidateRefs(18);
           const found = await this.retriever.searchFulltext(
-            query,
+            { ...query, scopeItemKeys: context.context?.scopeItemKeys },
             Math.min(context.maxAttachments, 12),
             candidates,
           );
@@ -1677,7 +1732,11 @@ export class ToolRegistry {
             this.activePlan?.intent === "method_use";
           const problems = [
             ...(this.activePlan || this.poolKeys.size || this.remainingCandidates.length
-              ? coverageClaimProblems(answer, this.remainingCandidates.length)
+              ? coverageClaimProblems(
+                  answer,
+                  this.remainingCandidates.length,
+                  this.candidateCounts(),
+                )
               : []),
             ...normalizedFacts.problems,
             ...evidenceFactProblems(sources, facts).filter(
@@ -2152,6 +2211,7 @@ export class ToolRegistry {
         const key = `${ref.libraryID}:${ref.itemKey}`;
         this.deliveredKeys.add(key);
         this.turnDeliveredKeys.add(key);
+        this.planPreviewKeys.add(key);
       }
       if (ref?.itemKey) this.candidateRefs.set(`${ref.libraryID}:${ref.itemKey}`, ref);
       for (const attachment of item?.attachmentRefs || []) {
@@ -2462,6 +2522,7 @@ export function requiresContextualQuestion(query: string): boolean {
 
 export function needsAttachmentAudit(query: string): boolean {
   return (
+    /\bSI\b/u.test(query) ||
     requiresContextualQuestion(query) ||
     /补充材料|补充信息|附录|supplement|supporting information|没.{0,16}(?:进行|使用|采用|分析)|(?:这篇|该文|论文|是否|有没有).{0,25}(?:进行|用到|用了|采用|分析)|\b(?:did|does)\b.{0,25}\b(?:use|perform|analy[sz]e)\b/iu.test(
       query,
@@ -2742,7 +2803,7 @@ function result(
 }
 function persistedContext(context: ContextEnvelope): unknown {
   return {
-    refs: context.refs,
+    refs: compactContextRefs(context.refs),
     ephemeralSelectionAvailable: Boolean(context.ephemeralSelection),
   };
 }

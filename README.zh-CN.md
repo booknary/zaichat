@@ -5,10 +5,14 @@
 面向 **Zotero 本地文库**的对话助手：根据模糊描述找文献、基于证据问答、比较摘要，
 并有策略地读取原文片段，而不是把整个文库一次性上传给模型。
 
-**当前版本：0.8.0-beta.52 · Zotero 9–10.0 · Windows x64 CPU 本地语义运行环境。**
+**当前版本：0.8.0-beta.54 · Zotero 9–10.0 · Windows x64 CPU 本地语义运行环境。**
 
-[下载安装包](https://github.com/booknary/zaichat/releases/download/v0.8.0-beta.52/zaichat-0.8.0-beta.52.xpi)
-· [发布说明](https://github.com/booknary/zaichat/releases/tag/v0.8.0-beta.52)
+[下载安装包](https://github.com/booknary/zaichat/releases/download/v0.8.0-beta.54/zaichat-0.8.0-beta.54.xpi)
+· [发布说明](https://github.com/booknary/zaichat/releases/tag/v0.8.0-beta.54)
+
+## 检索与回答操作
+
+使用 **检索范围** 选择我的文库、当前分类（仅直接成员）或当前选中文献。选择会固定保存，再次选择同一选项才更新为 Zotero 当前选择。**快捷任务** 追加到输入框，可编辑后发送。每条回答增加 **复制回答**（带来源）和 **保存为笔记**；保存前预览并选择所属文献，确认后新建子笔记，可撤销，不调用模型。详见 [beta.53 说明](docs/releases/0.8.0-beta.53.md)。beta.54 还增加了漏检复盘、分计划候选统计和 SI 证据核查。[beta.54 变更说明](docs/releases/0.8.0-beta.54.md)。
 
 ## 界面与功能
 
@@ -35,7 +39,7 @@ _截图来自真实 Zotero 10 和插件界面，使用合成文献及明确标�
 
 ## 安装和首次配置
 
-1. 从 Release 下载 **`zaichat-0.8.0-beta.52.xpi`**。GitHub 自动生成的源码 ZIP 不是插件安装包。
+1. 从 Release 下载 **`zaichat-0.8.0-beta.54.xpi`**。GitHub 自动生成的源码 ZIP 不是插件安装包。
 2. Zotero 中打开 **工具 → 插件**，选择 **从文件安装插件…**，选中 XPI；按宿主提示重启。
 3. 打开 **Zotero 设置 → ZaiChat**，填写兼容 OpenAI 的 API 地址、密钥和准确的对话模型名，
    保存配置。可用“获取模型列表”选择名称，但模型出现在列表里不代表支持聊天或工具调用。

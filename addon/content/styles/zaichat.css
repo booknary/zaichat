@@ -1161,3 +1161,45 @@
 .zaichat-model-advanced p {
   margin-top: 8px;
 }
+
+.zaichat-task-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  margin: 6px 0;
+}
+.zaichat-task-bar > * {
+  flex: 1 1 130px;
+  min-width: 0;
+  max-width: 100%;
+}
+.zaichat-answer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin: 6px 0 10px;
+}
+.zaichat-answer-actions > button {
+  font-size: 0.85em;
+  padding: 3px 8px;
+}
+.zaichat-answer-actions > span {
+  font-size: 0.85em;
+  overflow-wrap: anywhere;
+}
+.zaichat-note-dialog {
+  width: min(620px, calc(100% - 24px));
+}
+.zaichat-note-preview {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+  max-height: 42vh;
+  overflow: auto;
+  padding: 12px;
+  border: 1px solid var(--zaichat-border, #ddd);
+  border-radius: 8px;
+  user-select: text;
+}

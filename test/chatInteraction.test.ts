@@ -94,7 +94,15 @@ async function fixture(store = new MemoryStore()) {
     repository,
     new ContextManager({} as any),
     runner as any,
-    { reject: vi.fn() } as any,
+    {
+      reject: vi.fn(),
+      execute: vi.fn(async (batch) => ({
+        id: "write-test",
+        batchID: batch.id,
+        status: "executed",
+        changes: [],
+      })),
+    } as any,
     { flush: async () => undefined } as any,
   );
   await manager.initialize();
@@ -280,4 +288,68 @@ it("prevents deletion of a running conversation and safely waits before editing/
   f.finish(1);
   await Promise.all([running, rerun]);
   expect(f.manager.getSnapshot().active?.messages[0].displayText).toBe("Edited");
+});
+
+it("saves only the explicitly selected answer and records an undoable write", async () => {
+  const f = await fixture();
+  const running = f.send("Find a paper");
+  f.finish(0);
+  await running;
+  const message = f.manager.getSnapshot().active!.messages.at(-1)!;
+  const writer = (f.manager as any).writeExecutor;
+  expect(writer.execute).not.toHaveBeenCalled();
+  await f.manager.saveAnswerNote(message.id, { libraryID: 1, itemKey: "PAPER001" });
+  const batch = writer.execute.mock.calls[0][0];
+  expect(batch.proposals).toHaveLength(1);
+  expect(batch.proposals[0].target.itemKey).toBe("PAPER001");
+  expect(batch.proposals[0].html).toContain("Completed");
+  expect(batch.proposals[0].html).not.toContain("Find a paper");
+  expect(f.manager.getSnapshot().operations[0].status).toBe("executed");
+  await expect(
+    f.manager.saveAnswerNote("missing", { libraryID: 1, itemKey: "PAPER001" }),
+  ).rejects.toThrow("不可用");
+  expect(writer.execute).toHaveBeenCalledTimes(1);
+});
+
+it("persists a selected scope with queued work and restores it on restart", async () => {
+  const paper = {
+    id: 1,
+    key: "PAPER001",
+    libraryID: 1,
+    isRegularItem: () => true,
+    getField: () => "Synthetic scope",
+  };
+  vi.stubGlobal("Zotero", {
+    Libraries: { userLibraryID: 1 },
+    Items: {
+      getByLibraryAndKeyAsync: async () => paper,
+      getByLibraryAndKey: () => paper,
+    },
+  });
+  try {
+    const f = await fixture();
+    f.manager.setSearchScope("items", {
+      ZoteroPane: { getSelectedItems: () => [paper] },
+    } as any);
+    const running = f.send("Scoped task");
+    await vi.waitFor(() => expect(f.calls).toHaveLength(1));
+    await f.submit("Queued scope", "queue");
+    expect(
+      f.manager.getSnapshot().queuedMessages[0].contextRefs.searchScope?.kind,
+    ).toBe("items");
+    f.finish(0, "cancelled");
+    await running;
+    await f.manager.flush();
+    const restored = await fixture(f.store);
+    expect(restored.manager.getSnapshot().active?.searchScope?.kind).toBe("items");
+    const resumed = restored.manager.resumeQueued(profile, "System", limits);
+    await vi.waitFor(() => expect(restored.calls).toHaveLength(1));
+    expect(restored.calls[0].context.scopeItemKeys).toEqual(["1:PAPER001"]);
+    restored.finish(0);
+    await resumed;
+    restored.manager.newConversation();
+    expect(restored.manager.getSnapshot().active?.searchScope).toBeUndefined();
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

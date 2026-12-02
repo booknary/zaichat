@@ -16,6 +16,8 @@ import { MessageText } from "./MessageText";
 import { ModelPicker, ModelSelection } from "./ModelPicker";
 import { conversationUsage } from "../agent/tokenUsage";
 import { useMenuText } from "./menuLocale";
+import { AnswerActions } from "./AnswerActions";
+import { quickTasks, appendQuickTask } from "./quickTasks";
 import { SelectMenu } from "./SelectMenu";
 import { RunProgress } from "./RunProgress";
 
@@ -64,6 +66,7 @@ export function ChatApp({
   const [editing, setEditing] = useState<{ id: string; text: string }>();
   const [editError, setEditError] = useState("");
   const editRef = useRef<HTMLTextAreaElement>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     if (editing) editRef.current?.focus();
   }, [editing?.id]);
@@ -279,6 +282,15 @@ export function ChatApp({
                       <div>{message.displayText}</div>
                     )}
                   </div>
+                  {message.role === "assistant" && message.displayText.trim() && (
+                    <AnswerActions
+                      message={message}
+                      manager={manager}
+                      window={win}
+                      disabled={snapshot.running || Boolean(snapshot.pendingBatch)}
+                      copy={(value) => copyText(uiWindow(), value)}
+                    />
+                  )}
                   {Boolean(message.evidenceCoverage?.length) && (
                     <details>
                       <summary>{t("本轮全文读取范围（插件记录）")}</summary>
@@ -516,6 +528,59 @@ export function ChatApp({
               </div>
             )}
 
+            <div className="zaichat-task-bar">
+              <SelectMenu
+                label={t("Search scope")}
+                value={snapshot.active?.searchScope?.kind || "all"}
+                disabled={snapshot.running}
+                options={[
+                  { value: "all", label: t("Scope: My Library") },
+                  {
+                    value: "collection",
+                    label:
+                      snapshot.active?.searchScope?.kind === "collection"
+                        ? t("Scope: {name}", {
+                            name: snapshot.active.searchScope.collection.name,
+                          })
+                        : t("Use current collection (direct members)"),
+                  },
+                  {
+                    value: "items",
+                    label:
+                      snapshot.active?.searchScope?.kind === "items"
+                        ? t("Scope: {count} selected papers", {
+                            count: snapshot.active.searchScope.items.length,
+                          })
+                        : t("Use selected papers"),
+                  },
+                ]}
+                onChange={(value) => {
+                  try {
+                    manager.setSearchScope(value, win);
+                  } catch (error) {
+                    uiWindow().alert(String(error));
+                  }
+                }}
+              />
+              <SelectMenu
+                label={t("Quick tasks")}
+                value=""
+                options={[
+                  { value: "", label: t("Quick tasks"), disabled: true },
+                  ...quickTasks.map((task) => ({
+                    value: task.id,
+                    label: t(task.label),
+                  })),
+                ]}
+                onChange={(id) => {
+                  const task = quickTasks.find((entry) => entry.id === id);
+                  if (task) {
+                    setDraft(appendQuickTask(draft, task.prompt));
+                    composerRef.current?.focus();
+                  }
+                }}
+              />
+            </div>
             <div className="zaichat-composer-meta">
               <details
                 className="zaichat-token-usage"
@@ -561,6 +626,7 @@ export function ChatApp({
             </div>
             <div className="zaichat-composer">
               <textarea
+                ref={composerRef}
                 aria-label={t("Message")}
                 value={draft}
                 placeholder={t(
@@ -1062,7 +1128,7 @@ export function SourceCard({
   );
 }
 
-async function copyText(win: _ZoteroTypes.MainWindow, value: string): Promise<void> {
+async function copyText(win: Window, value: string): Promise<void> {
   try {
     await win.navigator.clipboard.writeText(value);
   } catch {
@@ -1072,8 +1138,11 @@ async function copyText(win: _ZoteroTypes.MainWindow, value: string): Promise<vo
     helper.style.opacity = "0";
     (win.document.body || win.document.documentElement)?.append(helper);
     helper.select();
-    win.document.execCommand("copy");
-    helper.remove();
+    try {
+      if (!win.document.execCommand("copy")) throw new Error("Clipboard unavailable");
+    } finally {
+      helper.remove();
+    }
   }
 }
 

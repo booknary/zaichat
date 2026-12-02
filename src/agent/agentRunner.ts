@@ -1,3 +1,4 @@
+import { compactContextRefs } from "../core/contextManager";
 import {
   AgentEvent,
   AgentRun,
@@ -11,6 +12,7 @@ import {
   StoredProtocolMessage,
   ToolCall,
   ToolResult,
+  ZoteroObjectRef,
 } from "../core/types";
 import { createID, nowISO } from "../utils/ids";
 import { TokenUsage } from "./tokenUsage";
@@ -32,7 +34,7 @@ import {
 import { resolveProviderCapabilities, stageModelOptions } from "./providerCapabilities";
 import { ToolRegistry } from "./toolRegistry";
 import { modelToolContent } from "./modelToolContent";
-import { conversationEvidence } from "./conversationEvidence";
+import { conversationEvidence, missedSearchReport } from "./conversationEvidence";
 import { retrievalStrategyPrompt } from "./retrievalStrategyPrompt";
 import { collectionFollowup, isPagingFollowup } from "./followupIntent";
 import { RunInteraction, SteeringInput, SteeringInterruption } from "./runInteraction";
@@ -99,7 +101,11 @@ export class AgentRunner {
       conversationID,
       userMessages.at(-1)?.id || "",
       userMessages.at(-2)?.id,
-      pagingRequested && !messages.slice(0, -1).at(-1)?.error,
+      pagingRequested &&
+        !messages.slice(0, -1).at(-1)?.error &&
+        JSON.stringify(userMessages.at(-2)?.contextRefs?.searchScope) ===
+          JSON.stringify(context.refs.searchScope),
+      context.scopeItemKeys,
     );
     if (!this.tools.beginTurn) this.tools.clearSources();
     const run: AgentRun = {
@@ -111,6 +117,15 @@ export class AgentRunner {
       events: [],
     };
     callbacks.onRun({ ...run });
+    const retrospective = missedSearchReport(messages, latestUserText(messages));
+    if (retrospective) {
+      this.interaction = undefined;
+      this.controller = undefined;
+      run.status = "completed";
+      run.finishedAt = nowISO();
+      callbacks.onRun({ ...run });
+      return { run, answer: retrospective, sources: [] };
+    }
     const capabilities = resolveProviderCapabilities(profile);
     const providerMessages = buildProviderMessages(
       messages,
@@ -119,6 +134,12 @@ export class AgentRunner {
       this.tools.searchLearningContext?.(latestUserText(messages)) || "",
       capabilities.requiresReasoningContentForToolCalls && profile.reasoningEnabled,
     );
+    if (context.refs.searchScope)
+      providerMessages.push({
+        role: "system",
+        content:
+          "The selected search scope is a hard boundary. Do not broaden it. Qualify counts and negative findings to this scope; no hits do not imply absence from My Library. Collection scope includes direct members only.",
+      });
     let userQuery = latestUserText(messages);
     const writePermissions = requestedWriteTools(userQuery);
     providerMessages.push({
@@ -259,7 +280,7 @@ export class AgentRunner {
         // Keep the exact task and updates together when old rounds are budget-trimmed.
         providerMessages.push({
           role: "user",
-          content: `[CURRENT_TASK_AND_USER_GUIDANCE]\n${userQuery}\n\n[EXPLICIT_CONTEXT_REFS]\n${JSON.stringify(context.refs)}${context.ephemeralSelection ? `\n[EPHEMERAL_SELECTED_TEXT]\n${context.ephemeralSelection}` : ""}`,
+          content: `[CURRENT_TASK_AND_USER_GUIDANCE]\n${userQuery}\n\n[EXPLICIT_CONTEXT_REFS]\n${JSON.stringify(compactContextRefs(context.refs))}${context.ephemeralSelection ? `\n[EPHEMERAL_SELECTED_TEXT]\n${context.ephemeralSelection}` : ""}`,
         });
         toolDefinitions = filterToolDefinitions(
           this.tools.definitions(),
@@ -924,6 +945,31 @@ export class AgentRunner {
             result.ok ? "completed" : "failed",
           );
           run.events.push(resultEvent);
+          if (
+            result.ok &&
+            [
+              "plan_search",
+              "next_search_results",
+              "expand_search",
+              "search_library",
+            ].includes(call.name)
+          ) {
+            const content = result.content as { items?: { item?: ZoteroObjectRef }[] };
+            const delivered = (content.items || []).flatMap((candidate) =>
+              candidate.item
+                ? [
+                    {
+                      libraryID: candidate.item.libraryID,
+                      itemKey: candidate.item.itemKey,
+                      delivered: true,
+                    },
+                  ]
+                : [],
+            );
+            resultEvent.details = { tool: call.name, retrievalTrace: delivered };
+            if (call.name !== "search_library")
+              run.candidateCoverage = this.tools.candidateCounts?.();
+          }
           if (limits.developerDiagnostics) {
             run.events.push(
               diagnosticEvent("Tool execution recorded", {
@@ -1158,7 +1204,7 @@ export function buildProviderMessages(
     const message = messages[index];
     let content = message.displayText;
     if (message.role === "user" && message === messages[messages.length - 1])
-      content += `\n\n[EXPLICIT_CONTEXT_REFS]\n${JSON.stringify(context.refs)}${context.ephemeralSelection ? `\n[EPHEMERAL_SELECTED_TEXT]\n${context.ephemeralSelection}` : ""}`;
+      content += `\n\n[EXPLICIT_CONTEXT_REFS]\n${JSON.stringify(compactContextRefs(context.refs))}${context.ephemeralSelection ? `\n[EPHEMERAL_SELECTED_TEXT]\n${context.ephemeralSelection}` : ""}`;
     const nextHasRequiredProtocol = Boolean(
       includeProtocolHistory &&
       index + 1 === messages.length - 1 &&

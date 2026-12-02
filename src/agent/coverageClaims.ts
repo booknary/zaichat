@@ -4,11 +4,40 @@ import { answerSentences, type EvidenceProblem } from "./answerClaims";
 export function coverageClaimProblems(
   answer: string,
   remaining: number,
+  counts?: { previewed: number; total: number; turnUnique: number },
 ): EvidenceProblem[] {
   return answerSentences(answer)
     .flatMap((sentence) => sentence.split(/[；;]/u))
     .flatMap((sentence) => {
       const text = sentence.replace(/\[?src-[a-zA-Z0-9_-]+\]?/gu, "");
+      if (counts) {
+        const fraction =
+          /(?:当前|本)(?:计划|候选池).{0,15}(?:展示|预览|投递)\s*(\d+)\s*\/\s*(\d+)/u.exec(
+            text,
+          );
+        const crossPlan =
+          /(?:本轮|本turn|跨计划).{0,12}(?:投递|展示|预览)\s*(\d+)\s*(?:篇|条|个)/iu.exec(
+            text,
+          );
+        const mixed =
+          crossPlan &&
+          /(?:候选池|当前计划).{0,10}\d+/.test(text) &&
+          counts.turnUnique !== counts.previewed;
+        if (
+          (fraction &&
+            (+fraction[1] !== counts.previewed || +fraction[2] !== counts.total)) ||
+          (crossPlan && +crossPlan[1] !== counts.turnUnique) ||
+          mixed
+        )
+          return [
+            {
+              code: "mixed-candidate-counts",
+              claim: sentence.trim().slice(0, 800),
+              message:
+                "Remove candidate-count arithmetic from this sentence. The application displays current-plan previews and across-plan unique previews separately.",
+            },
+          ];
+      }
       const whole =
         /(?:本库|全库|整个文库|文库|库中|库里)|\b(?:the|your|our|entire) library\b/iu;
       const exclusive =

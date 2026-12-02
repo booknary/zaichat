@@ -119,3 +119,18 @@ function safeReaderSelection(reader: any): string | undefined {
 function dedupe(entries: AvailableContext[]): AvailableContext[] {
   return [...new Map(entries.map((entry) => [entry.id, entry])).values()];
 }
+
+// Scope membership stays local; large selections must not duplicate their full list in model context.
+export function compactContextRefs(refs: MessageContextRefs): unknown {
+  return {
+    ...refs,
+    searchScope:
+      refs.searchScope?.kind === "items"
+        ? {
+            kind: "items",
+            selectedCount: refs.searchScope.items.length,
+            attachedCount: refs.items.length,
+          }
+        : refs.searchScope,
+  };
+}

@@ -50,6 +50,40 @@ const source = (item = ref) => ({
   label: "Synthetic adaptive trait study",
 });
 
+it("keeps new-plan previews separate from overlapping earlier candidates", async () => {
+  const items = Array.from({ length: 30 }, (_, i) => ({
+    libraryID: 1,
+    itemKey: "SYN" + i,
+  }));
+  let revised = false;
+  const registry = new ToolRegistry({
+    searchLibrary: async () => {
+      const pool = revised ? [...items.slice(18), ...items.slice(0, 18)] : items;
+      return {
+        items: pool.map((item) => candidate(item)),
+        sources: pool.map((item) => source(item)),
+      };
+    },
+  } as any);
+  const ctx: any = context();
+  const search = (args: object) =>
+    registry.execute({ id: "p", name: "plan_search", arguments: args }, ctx);
+  const first = await search(plan);
+  expect(first.ok).toBe(true);
+  revised = true;
+  const second = await search({
+    ...plan,
+    revisionReason: "Previous candidates were broad; revise the scope",
+  });
+  expect(second.ok).toBe(true);
+  const n = registry.candidateCounts();
+  expect(n.previewed).toBe(second.resultCount);
+  expect(n.total).toBe(30);
+  expect(n.turnUnique).toBeGreaterThan(n.previewed);
+  registry.beginTurn("other", "new", undefined, false);
+  expect(registry.candidateCounts()).toEqual({ previewed: 0, total: 0, turnUnique: 0 });
+});
+
 it("defers fulltext for identification, expands without losing old sources, and counts one pool consistently", async () => {
   const searchLibrary = vi.fn(async (_query, _user, options) => ({
     items: options?.deferFulltext ? [candidate()] : [candidate(), candidate(extra)],

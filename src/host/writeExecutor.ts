@@ -54,7 +54,8 @@ export class WriteExecutor {
         const item = resolve(change.target) as Zotero.Item;
         for (const created of change.created || []) {
           const createdItem = resolve(created);
-          if (createdItem) await Zotero.Items.trashTx(createdItem.id);
+          // Reuse the enclosing transaction; trashTx would wait for it to finish.
+          if (createdItem) await Zotero.Items.trash(createdItem.id);
         }
         for (const tag of change.addedTags || []) item.removeTag(tag);
         for (const related of change.related || []) {

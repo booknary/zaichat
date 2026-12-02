@@ -12,11 +12,15 @@ import {
   ContextEnvelope,
   PendingUserQuestion,
   QueuedChatMessage,
+  ZoteroObjectRef,
 } from "./types";
 import { createID, nowISO } from "../utils/ids";
 import { WriteExecutor } from "../host/writeExecutor";
 import { SearchLearningRepository } from "./searchLearningRepository";
+import { isRegularItem } from "../host/itemTypes";
+import { answerNoteHTML } from "./answerExport";
 import { cloneJSON } from "../utils/clone";
+import { applySearchScope, captureSearchScope } from "../host/searchScope";
 
 export interface ChatSnapshot {
   runningConversationID?: string;
@@ -37,6 +41,8 @@ export class ChatManager {
   private snapshot?: ChatSnapshot;
   private activeID?: string;
   private running = false;
+  private savingNote = false;
+  private preparing = false;
   private streamingText = "";
   private pendingBatch?: PendingWriteBatch;
   private operations: WriteOperationRecord[] = [];
@@ -89,6 +95,21 @@ export class ChatManager {
   }
   availableContext(win: _ZoteroTypes.MainWindow): AvailableContext[] {
     return this.contextManager.getAvailable(win);
+  }
+  setSearchScope(kind: string, win: _ZoteroTypes.MainWindow): void {
+    if (this.running || this.preparing)
+      throw new Error("请先停止当前任务，再切换检索范围。");
+    const conversation = this.active();
+    conversation.searchScope = captureSearchScope(kind, win);
+    this.repository.update(conversation);
+    this.emit();
+  }
+  private buildContext(
+    selected: AvailableContext[],
+  ): ContextEnvelope | Promise<ContextEnvelope> {
+    const context = this.contextManager.build(selected);
+    context.refs.searchScope = this.active().searchScope;
+    return context.refs.searchScope ? applySearchScope(context) : context;
   }
   selectConversation(id: string): void {
     if (this.repository.get(id)) {
@@ -148,7 +169,18 @@ export class ChatManager {
     if (!text.trim()) return;
     if (!this.running) return this.send(text, selected, profile, systemPrompt, limits);
     const conversation = this.active();
-    const context = this.contextManager.build(selected);
+    const built = this.buildContext(selected);
+    const context = built instanceof Promise ? await built : built;
+    if (!this.running)
+      return this.send(
+        text,
+        [],
+        profile,
+        systemPrompt,
+        limits,
+        context,
+        conversation.id,
+      );
     if (mode === "steer" && this.runningConversation?.id === conversation.id) {
       const message: StoredMessage = {
         id: createID("msg"),
@@ -229,7 +261,7 @@ export class ChatManager {
             "Reader selection was not saved. Reattach it before resending this queued message",
           );
         this.queuedRuntime.set(queued.id, {
-          context: { refs: queued.contextRefs },
+          context: await applySearchScope({ refs: queued.contextRefs }),
           profile: { ...profile },
           systemPrompt,
           limits,
@@ -312,12 +344,23 @@ export class ChatManager {
     preparedContext?: ContextEnvelope,
     conversationID?: string,
   ): Promise<void> {
-    if (this.running) throw new Error("Another Agent run is active");
+    if (this.running || this.preparing) throw new Error("Another Agent run is active");
     const conversation = conversationID
       ? this.repository.get(conversationID)
       : this.active();
     if (!conversation) throw new Error("Conversation is unavailable");
-    const context = preparedContext || this.contextManager.build(selectedContext);
+    const built = preparedContext || this.buildContext(selectedContext);
+    this.preparing = true;
+    let context: ContextEnvelope;
+    try {
+      context = built instanceof Promise ? await built : built;
+    } finally {
+      this.preparing = false;
+    }
+    if (!conversationID && this.activeID !== conversation.id)
+      throw new Error(
+        "Conversation changed while preparing scope; resend in the intended conversation",
+      );
     const coverageByAttachment = new Map<string, SourceReference>();
     const user: StoredMessage = {
       id: createID("msg"),
@@ -436,7 +479,11 @@ export class ChatManager {
         conversation.messages.push({
           id: createID("msg"),
           role: "assistant",
-          displayText: result.answer || result.run.error || result.run.status,
+          displayText:
+            (result.answer || result.run.error || result.run.status) +
+            (result.run.status === "completed" && result.run.candidateCoverage
+              ? "\n\n" + candidateCoverageText(result.run.candidateCoverage)
+              : ""),
           createdAt: nowISO(),
           sourceRefs: result.sources,
           evidenceCoverage: [...coverageByAttachment.values()],
@@ -527,10 +574,14 @@ export class ChatManager {
       (message) => message.id === messageID && message.role === "user",
     );
     if (index < 0) return;
+    const built = this.buildContext(selectedContext);
+    const context = built instanceof Promise ? await built : built;
+    if (this.activeID !== conversation.id)
+      throw new Error("Conversation changed while preparing scope");
     conversation.messages = conversation.messages.slice(0, index);
     this.pendingBatch = undefined;
     this.repository.update(conversation);
-    await this.send(text, selectedContext, profile, systemPrompt, limits);
+    await this.send(text, selectedContext, profile, systemPrompt, limits, context);
   }
   async regenerate(
     selectedContext: AvailableContext[],
@@ -555,6 +606,67 @@ export class ChatManager {
         systemPrompt,
         limits,
       );
+  }
+  answerNoteTargets(
+    messageID: string,
+    win: _ZoteroTypes.MainWindow,
+  ): ZoteroObjectRef[] {
+    const message = this.active().messages.find((entry) => entry.id === messageID);
+    const refs = [
+      ...(message?.sourceRefs || []).map((source) => source.item),
+      ...this.availableContext(win).flatMap((entry) => (entry.ref ? [entry.ref] : [])),
+    ];
+    const targets = new Map<string, ZoteroObjectRef>();
+    for (const ref of refs) {
+      let item = Zotero.Items.getByLibraryAndKey(ref.libraryID, ref.itemKey);
+      if (item && item.parentItemID) item = Zotero.Items.get(item.parentItemID);
+      if (
+        !item ||
+        item.deleted ||
+        !isRegularItem(item) ||
+        item.libraryID !== Zotero.Libraries.userLibraryID
+      )
+        continue;
+      targets.set(item.key, {
+        libraryID: item.libraryID,
+        itemKey: item.key,
+        title: String(item.getField("title")),
+      });
+    }
+    return [...targets.values()];
+  }
+  async saveAnswerNote(messageID: string, target: ZoteroObjectRef): Promise<void> {
+    if (this.running || this.preparing || this.pendingBatch || this.savingNote)
+      throw new Error("请等待任务或写入完成，再保存笔记。");
+    const conversation = this.active();
+    const message = conversation.messages.find(
+      (entry) => entry.id === messageID && entry.role === "assistant",
+    );
+    if (!message?.displayText.trim())
+      throw new Error("回答已不可用，请重新打开保存预览。");
+    const batch: PendingWriteBatch = {
+      id: createID("batch"),
+      conversationID: conversation.id,
+      createdAt: nowISO(),
+      status: "pending",
+      proposals: [
+        {
+          id: createID("proposal"),
+          kind: "create-note",
+          target,
+          label: "Save answer as note",
+          html: answerNoteHTML(message),
+        },
+      ],
+    };
+    this.savingNote = true;
+    try {
+      this.operations.push(await this.writeExecutor.execute(batch));
+      this.status = "Answer saved as note";
+      this.emit();
+    } finally {
+      this.savingNote = false;
+    }
   }
   async approve(selectedIDs?: string[]): Promise<void> {
     if (!this.pendingBatch) return;
@@ -616,6 +728,12 @@ export class ChatManager {
       status: this.status,
     };
   }
+}
+
+export function candidateCoverageText(
+  counts: NonNullable<AgentRun["candidateCoverage"]>,
+): string {
+  return `检索记录 · 当前计划已展示 ${counts.previewed}/${counts.total} 篇，尚未在该计划展示 ${counts.total - counts.previewed} 篇。本轮跨计划去重后共展示 ${counts.turnUnique} 篇。`;
 }
 
 interface RunLimits {

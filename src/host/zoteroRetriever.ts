@@ -1,3 +1,4 @@
+import { filterScopeIDs, scopeAllowsRef } from "./searchScope";
 import {
   EvidenceSnippet,
   RetrievalQuery,
@@ -171,7 +172,15 @@ export class ZoteroRetriever {
       })(),
     ]);
     checkpoint = Date.now();
-    const semanticHits = fuseSemanticRouteResults(semanticRouteResults, 60);
+    const scopedKeys = query.scopeItemKeys ? new Set(query.scopeItemKeys) : undefined;
+    const semanticHits = fuseSemanticRouteResults(
+      semanticRouteResults.map((route) =>
+        route.filter(
+          (hit) => !scopedKeys || scopedKeys.has(`${hit.libraryID}:${hit.itemKey}`),
+        ),
+      ),
+      60,
+    );
     const semanticByKey = new Map(
       semanticHits
         .filter((hit) => hit.libraryID === userLibraryID)
@@ -195,7 +204,10 @@ export class ZoteroRetriever {
     const directTitleSet = new Set(directTitleIDs);
     const documents: SearchDocument[] = [];
     let unreadableItems = 0;
-    for (const itemID of itemIDs.slice(0, MAX_LOCAL_DOCUMENTS)) {
+    for (const itemID of (await filterScopeIDs(itemIDs, query.scopeItemKeys)).slice(
+      0,
+      MAX_LOCAL_DOCUMENTS,
+    )) {
       try {
         const item = await Zotero.Items.getAsync(itemID);
         if (
@@ -372,7 +384,10 @@ export class ZoteroRetriever {
       search.addCondition("title", "is", title);
       search.addCondition("noChildren", "true");
       try {
-        const ids = validItemIDs(await search.search());
+        const ids = await filterScopeIDs(
+          validItemIDs(await search.search()),
+          query.scopeItemKeys,
+        );
         if (!ids.length || ids.length > 50) return undefined;
         let resolved = false;
         for (const id of ids) {
@@ -440,7 +455,14 @@ export class ZoteroRetriever {
   ): Promise<{ items: RetrievalCandidate[]; sources: SourceReference[] }> {
     const documents: SearchDocument[] = [];
     let attachmentCount = 0;
-    for (const ref of dedupeObjectRefs(candidateRefs).slice(0, 12)) {
+    for (const ref of dedupeObjectRefs(candidateRefs)
+      .filter((ref) =>
+        scopeAllowsRef(
+          ref,
+          query.scopeItemKeys ? new Set(query.scopeItemKeys) : undefined,
+        ),
+      )
+      .slice(0, 12)) {
       if (attachmentCount >= maxAttachments) break;
       const parent = Zotero.Items.getByLibraryAndKey(ref.libraryID, ref.itemKey);
       if (
@@ -753,10 +775,9 @@ export class ZoteroRetriever {
       const search = new Zotero.Search();
       (search as any).libraryID = libraryID;
       search.addCondition("noChildren", "true");
-      const ids = validItemIDs(await search.search()).slice(
-        0,
-        MAX_METADATA_DISCOVERY_CANDIDATES,
-      );
+      const ids = (
+        await filterScopeIDs(validItemIDs(await search.search()), query.scopeItemKeys)
+      ).slice(0, MAX_METADATA_DISCOVERY_CANDIDATES);
       for (const id of ids) markProvenance(provenanceByID, id, "metadata");
       return { ids, provenanceByID };
     }
@@ -774,6 +795,11 @@ export class ZoteroRetriever {
             () => search.search(),
           ),
         )) {
+          if (
+            query.scopeItemKeys &&
+            !(await filterScopeIDs([id], query.scopeItemKeys)).length
+          )
+            continue;
           metadataIDs.push(id);
           markProvenance(provenanceByID, id, "metadata");
         }
@@ -795,6 +821,11 @@ export class ZoteroRetriever {
             () => abstractSearch.search(),
           ),
         )) {
+          if (
+            query.scopeItemKeys &&
+            !(await filterScopeIDs([id], query.scopeItemKeys)).length
+          )
+            continue;
           abstractIDs.push(id);
           markProvenance(provenanceByID, id, "abstract");
         }
@@ -816,6 +847,11 @@ export class ZoteroRetriever {
             () => tagSearch.search(),
           ),
         )) {
+          if (
+            query.scopeItemKeys &&
+            !(await filterScopeIDs([id], query.scopeItemKeys)).length
+          )
+            continue;
           tagIDs.push(id);
           markProvenance(provenanceByID, id, "tag");
         }
@@ -852,10 +888,9 @@ export class ZoteroRetriever {
       search.addCondition("fulltextContent", "contains", term);
       let attachmentIDs: number[] = [];
       try {
-        attachmentIDs = validItemIDs(await search.search()).slice(
-          0,
-          MAX_FULLTEXT_HITS_PER_ROUTE,
-        );
+        attachmentIDs = (
+          await filterScopeIDs(validItemIDs(await search.search()), query.scopeItemKeys)
+        ).slice(0, MAX_FULLTEXT_HITS_PER_ROUTE);
       } catch (error) {
         Zotero.logError(
           new Error(

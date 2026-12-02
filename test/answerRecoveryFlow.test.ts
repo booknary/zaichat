@@ -1,7 +1,10 @@
 import { expect, it } from "vitest";
 import { ToolRegistry } from "../src/agent/toolRegistry";
 import { methodScopeProblems } from "../src/agent/methodScope";
-import { conversationEvidence } from "../src/agent/conversationEvidence";
+import {
+  conversationEvidence,
+  missedSearchReport,
+} from "../src/agent/conversationEvidence";
 import { classifyPassage } from "../src/retrieval/evidenceProvenance";
 import type { SourceReference, StoredMessage } from "../src/core/types";
 
@@ -200,6 +203,22 @@ function history(): StoredMessage[] {
     },
   ];
 }
+
+it("explains a miss only from the paper's own recorded steps", () => {
+  const messages = history();
+  const question = "为什么之前没有找到呢";
+  const report = missedSearchReport(messages, question)!;
+  expect(report).toContain("综合排名第 18 位");
+  expect(report).toContain("已展示题录");
+  messages[0].agentEvents![0].details!.retrievalTrace = [];
+  messages[0].agentEvents!.pop();
+  messages[0].sourceRefs![0] = { ...source, snippet: undefined };
+  expect(missedSearchReport(messages, question)).not.toContain("综合排名第");
+  expect(
+    missedSearchReport(messages, "为什么之前没有找到呢，再搜一次"),
+  ).toBeUndefined();
+  expect(missedSearchReport(messages, "为什么没有找到输入文件")).toBeUndefined();
+});
 
 it("preserves recorded recall and delivery without inventing verification or user clues", () => {
   const record = JSON.parse(conversationEvidence(history(), "为什么之前没找到呢"));

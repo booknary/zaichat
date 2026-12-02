@@ -6,10 +6,10 @@ A conversational assistant for your **local Zotero library**: find papers from
 imperfect descriptions, ask evidence-grounded questions, compare abstracts, and
 read selected passages without uploading your entire library.
 
-**Current release: 0.8.0-beta.52 · Zotero 9–10.0 · Windows x64 CPU semantic runtime.**
+**Current release: 0.8.0-beta.54 · Zotero 9–10.0 · Windows x64 CPU semantic runtime.**
 
-[Download the XPI](https://github.com/booknary/zaichat/releases/download/v0.8.0-beta.52/zaichat-0.8.0-beta.52.xpi)
-· [Release notes](https://github.com/booknary/zaichat/releases/tag/v0.8.0-beta.52)
+[Download the XPI](https://github.com/booknary/zaichat/releases/download/v0.8.0-beta.54/zaichat-0.8.0-beta.54.xpi)
+· [Release notes](https://github.com/booknary/zaichat/releases/tag/v0.8.0-beta.54)
 
 ## See it in Zotero
 
@@ -21,6 +21,10 @@ API key, or real conversation is shown. The test Zotero shell uses Chinese while
 the plugin's English and Chinese presentation is tested independently._
 
 ![Chinese interface](docs/screenshots/zh-chat.png)
+
+## Chat workbench
+
+Use **Search scope** to select My Library, the current collection (direct members), or the currently selected papers. The captured selection stays fixed until you choose again. **Quick tasks** append editable instructions without sending. Each answer offers **Copy answer** with sources and **Save as note** with a target-paper preview and confirmation. Saving makes no model call and can be undone. See [beta.53 notes](docs/releases/0.8.0-beta.53.md). Beta.54 also adds recorded search history, measured candidate counts, and supplementary-evidence checks. [Beta.54 changes](docs/releases/0.8.0-beta.54.md).
 
 ## What it does
 
@@ -45,7 +49,7 @@ the plugin's English and Chinese presentation is tested independently._
 
 ## Install and configure
 
-1. Download **`zaichat-0.8.0-beta.52.xpi`** from the Release. Do not install the
+1. Download **`zaichat-0.8.0-beta.54.xpi`** from the Release. Do not install the
    automatically generated source-code ZIP as a plugin.
 2. In Zotero, open **Tools → Plugins** (the wording may vary by locale), choose
    **Install Plugin From File…**, and select the XPI. Restart if Zotero requests it.

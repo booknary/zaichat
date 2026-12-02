@@ -16,7 +16,15 @@ export interface ZoteroObjectRef {
   invalid?: boolean;
 }
 
+export type SearchScope =
+  | { kind: "items"; items: ZoteroObjectRef[] }
+  | {
+      kind: "collection";
+      collection: { libraryID: number; key: string; name: string };
+    };
+
 export interface MessageContextRefs {
+  searchScope?: SearchScope;
   items: ZoteroObjectRef[];
   attachments: ZoteroObjectRef[];
   notes: ZoteroObjectRef[];
@@ -131,6 +139,7 @@ export interface StoredMessage {
 }
 
 export interface AgentRun {
+  candidateCoverage?: { previewed: number; total: number; turnUnique: number };
   id: string;
   conversationID: string;
   status: AgentRunStatus;
@@ -145,6 +154,7 @@ export interface AgentRun {
 }
 
 export interface ChatConversation {
+  searchScope?: SearchScope;
   schemaVersion: 1;
   id: string;
   title: string;
@@ -237,6 +247,7 @@ export interface RetrievalConcept {
 }
 
 export interface RetrievalQuery {
+  scopeItemKeys?: string[];
   discipline?: string;
   subfield?: string;
   intent?: SearchIntent;
@@ -370,6 +381,7 @@ export interface WriteOperationRecord {
 }
 
 export interface ContextEnvelope {
+  scopeItemKeys?: string[];
   refs: MessageContextRefs;
   ephemeralSelection?: string;
 }

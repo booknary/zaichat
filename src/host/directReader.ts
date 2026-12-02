@@ -1,3 +1,4 @@
+import { scopeAllowsRef, filterScopeIDs } from "./searchScope";
 import { ZoteroObjectRef } from "../core/types";
 import { feedText } from "./feedReader";
 import { isRegularItem } from "./itemTypes";
@@ -5,7 +6,12 @@ import { authorEvidence } from "../agent/authorEvidence";
 
 /** Direct metadata reads, including creator-field lookup; no vectors, network or PDFs. */
 export class DirectReader {
-  async authors(names: string[], match: "any" | "all", offset: number) {
+  async authors(
+    names: string[],
+    match: "any" | "all",
+    offset: number,
+    scopeItemKeys?: string[],
+  ) {
     if (
       !names.length ||
       names.length > 4 ||
@@ -33,7 +39,7 @@ export class DirectReader {
       const search = new Zotero.Search();
       (search as any).libraryID = libraryID;
       search.addCondition("creator", "contains", surname);
-      for (const id of await search.search()) {
+      for (const id of await filterScopeIDs(await search.search(), scopeItemKeys)) {
         if (!Number.isSafeInteger(id) || id <= 0) continue;
         if (ids.size >= 5000) {
           scanTruncated = true;
@@ -122,14 +128,20 @@ export class DirectReader {
     );
   }
 
-  async collection(key: string, recursive: boolean, offset: number) {
+  async collection(
+    key: string,
+    recursive: boolean,
+    offset: number,
+    scopeItemKeys?: string[],
+  ) {
     if (!key || !Number.isSafeInteger(offset) || offset < 0)
       throw new Error("Invalid collection key or offset");
     const libraryID = Zotero.Libraries.userLibraryID;
     const collection = await Zotero.Collections.getByLibraryAndKeyAsync(libraryID, key);
     if (!collection || collection.deleted)
       throw new Error("Collection unavailable in My Library");
-    const cacheKey = `${libraryID}:${key}:${recursive}`;
+    const cacheKey = JSON.stringify([libraryID, key, recursive, scopeItemKeys]);
+    const allowed = scopeItemKeys ? new Set(scopeItemKeys) : undefined;
     if (!this.snapshots.has(cacheKey)) {
       const queue = [collection],
         seen = new Set<number>(),
@@ -157,6 +169,10 @@ export class DirectReader {
           const item = typeof raw === "number" ? await Zotero.Items.getAsync(raw) : raw;
           if (!item) continue;
           if (item.libraryID !== libraryID || item.deleted || !isRegularItem(item))
+            continue;
+          if (
+            !scopeAllowsRef({ libraryID: item.libraryID, itemKey: item.key }, allowed)
+          )
             continue;
           if (refs.size >= 5000) {
             truncated = true;

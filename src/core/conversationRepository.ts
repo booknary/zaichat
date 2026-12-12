@@ -1,4 +1,5 @@
 import { ChatConversation, ConversationIndexEntry } from "./types";
+import { displayTitle } from "./quickTasks";
 import { createID, nowISO } from "../utils/ids";
 import { cloneJSON } from "../utils/clone";
 
@@ -39,18 +40,39 @@ export class ConversationRepository {
 
   list(search = ""): ConversationIndexEntry[] {
     const query = search.trim().toLocaleLowerCase();
-    return [...this.index]
-      .filter(
-        (entry) =>
-          !query ||
-          entry.title.toLocaleLowerCase().includes(query) ||
-          this.conversations
-            .get(entry.id)
-            ?.messages.some((message) =>
-              message.displayText.toLocaleLowerCase().includes(query),
-            ),
-      )
+    return this.index
+      .flatMap((entry) => {
+        const chat = this.conversations.get(entry.id);
+        const title = chat ? displayTitle(chat) : entry.title;
+        if (!query || title.toLocaleLowerCase().includes(query))
+          return [{ ...entry, title }];
+        const match = chat?.messages.find((m) =>
+          m.displayText.toLocaleLowerCase().includes(query),
+        );
+        if (!match) return [];
+        const text = match.displayText;
+        const start = Math.max(0, text.toLocaleLowerCase().indexOf(query) - 24);
+        const preview =
+          (start ? "…" : "") +
+          text.slice(start, start + 96).replace(/\s+/gu, " ") +
+          (start + 96 < text.length ? "…" : "");
+        return [{ ...entry, title, matchPreview: preview }];
+      })
       .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+  }
+
+  // Keep pins in the local index. Streaming message updates must not change them.
+  setPinned(id: string, pinned: boolean): void {
+    const entry = this.index.find((item) => item.id === id);
+    if (!entry || entry.unreadable || Boolean(entry.pinned) === pinned) return;
+    if (pinned) entry.pinned = true;
+    else delete entry.pinned;
+    this.writeQueue = this.writeQueue.then(() =>
+      this.atomicWrite(
+        this.indexPath(),
+        JSON.stringify(this.persistedIndex(), null, 2),
+      ),
+    );
   }
 
   get(id: string): ChatConversation | undefined {
@@ -79,6 +101,7 @@ export class ConversationRepository {
     this.conversations.set(copy.id, copy);
     const index = this.index.findIndex((entry) => entry.id === copy.id);
     const entry = this.toIndexEntry(copy);
+    if (this.index[index]?.pinned) entry.pinned = true;
     if (index >= 0) this.index[index] = entry;
     else this.index.push(entry);
     this.enqueueSave(copy);

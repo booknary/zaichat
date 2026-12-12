@@ -1,12 +1,34 @@
+import { citationIndex } from "../core/citations";
 import React from "react";
 import { SourceReference } from "../core/types";
 import { useMenuText, createMenuTranslator } from "./menuLocale";
 
+type OnSource = (source: SourceReference, trigger: HTMLButtonElement) => void;
+function Citation({
+  entry,
+  onSource,
+}: {
+  entry: { source: SourceReference; number: number };
+  onSource?: OnSource;
+}) {
+  const { source, number } = entry;
+  return (
+    <button
+      type="button"
+      className="zaichat-citation-button"
+      title={source.label}
+      aria-label={"[" + number + "] " + source.label}
+      onClick={(event) => onSource?.(source, event.currentTarget)}
+    >
+      [{number}]
+    </button>
+  );
+}
 // Render basic Markdown as React text, never raw HTML.
 function renderInline(
   text: string,
-  sources: SourceReference[],
-  onSource?: (source: SourceReference) => void,
+  sources: ReturnType<typeof citationIndex>["byID"],
+  onSource?: OnSource,
   t = createMenuTranslator("zh-CN"),
 ): React.ReactNode[] {
   return text
@@ -39,21 +61,12 @@ function renderInline(
           (part.startsWith("_") && !part.startsWith("__") && part.endsWith("_"))) ? (
         <em key={index}>{renderInline(part.slice(1, -1), sources, onSource, t)}</em>
       ) : /^\[src-/.test(part) ? (
-        sources.some((source) => source.sourceID === part.slice(1, -1)) ? (
-          <button
+        sources.has(part.slice(1, -1)) ? (
+          <Citation
             key={index}
-            className="zaichat-citation-button"
-            title={
-              sources.find((source) => source.sourceID === part.slice(1, -1))!.label
-            }
-            onClick={() =>
-              onSource?.(
-                sources.find((source) => source.sourceID === part.slice(1, -1))!,
-              )
-            }
-          >
-            [{sources.findIndex((source) => source.sourceID === part.slice(1, -1)) + 1}]
-          </button>
+            entry={sources.get(part.slice(1, -1))!}
+            onSource={onSource}
+          />
         ) : (
           <span
             key={index}
@@ -103,10 +116,11 @@ export function MessageText({
 }: {
   text: string;
   sources?: SourceReference[];
-  onSource?: (source: SourceReference) => void;
+  onSource?: OnSource;
 }) {
   const t = useMenuText();
-  const inline = (value: string) => renderInline(value, sources, onSource, t);
+  const { byID } = React.useMemo(() => citationIndex(text, sources), [text, sources]);
+  const inline = (value: string) => renderInline(value, byID, onSource, t);
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
   const blocks: React.ReactNode[] = [];
   for (let index = 0; index < lines.length; index++) {

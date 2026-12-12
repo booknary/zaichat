@@ -5,7 +5,9 @@ import React, {
   useState,
   useSyncExternalStore,
 } from "react";
-import { groupSources, evidenceGroups } from "./sourceGroups";
+import { groupSources } from "./sourceGroups";
+import { PaperCards } from "./PaperCards";
+export { SourceCard } from "./PaperCards";
 import { ChatManager } from "../core/chatManager";
 import { AvailableContext } from "../core/contextManager";
 import { reasoningLabel } from "../agent/providerCapabilities";
@@ -13,13 +15,40 @@ import { ModelProfile, SourceReference } from "../core/types";
 import { compactAgentEvents } from "./agentEvents";
 import { evidenceCoverage } from "./evidenceCoverage";
 import { MessageText } from "./MessageText";
+import { HistoryPanel } from "./HistoryPanel";
+import { QuickSwitch } from "./QuickSwitch";
 import { ModelPicker, ModelSelection } from "./ModelPicker";
 import { conversationUsage } from "../agent/tokenUsage";
 import { useMenuText } from "./menuLocale";
 import { AnswerActions } from "./AnswerActions";
-import { quickTasks, appendQuickTask } from "./quickTasks";
+import { quickTasks, taskLabel } from "./quickTasks";
+import { displayTitle, userView } from "../core/quickTasks";
+import { answerView } from "../core/answerExport";
+import type { QuickTaskID } from "../core/types";
 import { SelectMenu } from "./SelectMenu";
 import { RunProgress } from "./RunProgress";
+
+const iconPaths = {
+  history: "M3 5h18v14H3z M9 5v14",
+  rename: "m15 5 4 4M4 20l4-1L21 6l-4-4L4 15z",
+  add: "M12 4v16M4 12h16",
+  window: "M10 5H4v15h15v-6M14 3h7v7M21 3l-10 10",
+};
+function HeaderIcon({ name }: { name: keyof typeof iconPaths }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d={iconPaths[name]} />
+    </svg>
+  );
+}
 
 export function ChatApp({
   manager,
@@ -67,16 +96,70 @@ export function ChatApp({
   const [editError, setEditError] = useState("");
   const editRef = useRef<HTMLTextAreaElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  const [citation, setCitation] = useState<{
+    messageID: string;
+    sourceID: string;
+    trigger: HTMLButtonElement;
+  }>();
+  const showEvidence = (
+    messageID: string,
+    source: SourceReference,
+    trigger: HTMLButtonElement,
+  ) => {
+    const anchorID = "evidence-" + messageID + "-" + source.sourceID;
+    const target = Array.from<HTMLElement>(
+      (shellRef.current?.querySelectorAll(".zaichat-evidence-anchor") as
+        | NodeListOf<HTMLElement>
+        | undefined) || [],
+    ).find((anchor) => anchor.id === anchorID);
+    if (!target) {
+      onLocate(source);
+      return;
+    }
+    for (
+      let parent = target.parentElement;
+      parent && parent !== shellRef.current;
+      parent = parent.parentElement
+    ) {
+      if (parent.localName === "details") parent.setAttribute("open", "");
+    }
+    setCitation({ messageID, sourceID: source.sourceID, trigger });
+    const excerpt = target.closest(".zaichat-evidence-passage")?.querySelector("p");
+    if (excerpt) excerpt.scrollTop = 0;
+    target.focus({ preventScroll: true });
+    (
+      target.closest(".zaichat-evidence-passage,.zaichat-source-entry") || target
+    ).scrollIntoView({ block: "center" });
+  };
   useEffect(() => {
     if (editing) editRef.current?.focus();
   }, [editing?.id]);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [contextOpen, setContextOpen] = useState(false);
-  const [modelOpen, setModelOpen] = useState(false);
-  const [query, setQuery] = useState("");
+  const [modelOpen, setModelOpen] = useState<"quick" | "details" | undefined>();
+  const historyToggle = useRef<HTMLButtonElement>(null);
+  const modelToggle = useRef<HTMLButtonElement>(null);
+  const closeModel = () => {
+    setModelOpen(undefined);
+    modelToggle.current?.focus();
+  };
+  const messagesRef = useRef<HTMLDivElement>(null);
+  const positions = useRef(new Map<string, number>());
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const draftKey = snapshot.active?.id || "new";
   const draft = drafts[draftKey] || "";
+  const [modes, setModes] = useState<Record<string, QuickTaskID | undefined>>({});
+  const task = quickTasks.find((item) => item.id === modes[draftKey]);
+  const setTask = (id?: QuickTaskID) => setModes((old) => ({ ...old, [draftKey]: id }));
+  const title = snapshot.active ? displayTitle(snapshot.active) : "";
+  const lastMessage = snapshot.active?.messages.at(-1);
+  useEffect(() => {
+    const input = composerRef.current;
+    if (input) {
+      input.style.height = "auto";
+      input.style.height = Math.min(150, input.scrollHeight + 2) + "px";
+    }
+  }, [draft, draftKey, task]);
   const setDraft = (value: string) =>
     setDrafts((previous) => ({ ...previous, [draftKey]: value }));
   const [followUpMode, setFollowUpMode] = useState<"steer" | "queue">("steer");
@@ -86,14 +169,17 @@ export function ChatApp({
     () => manager.availableContext(win),
     [manager, win, contextTick, snapshot.active?.id],
   );
-  const conversations = query
-    ? manager.searchConversations(query)
-    : snapshot.conversations;
   const profile = getProfile();
   const usage = conversationUsage(snapshot.active);
+  const modelLabel = profile
+    ? profile.model + " · " + t(reasoningLabel(profile))
+    : t("配置模型");
   const activeRun =
     snapshot.running && snapshot.runningConversationID === snapshot.active?.id;
   useEffect(() => {
+    if (messagesRef.current)
+      messagesRef.current.scrollTop = positions.current.get(draftKey) || 0;
+    setCitation(undefined);
     setSelectedContext([]);
     setContextOpen(false);
   }, [draftKey]);
@@ -106,7 +192,11 @@ export function ChatApp({
     }
     const value = reply ?? draft;
     if (!value.trim()) return;
-    if (reply === undefined) setDraft("");
+    const chosen = reply === undefined && !snapshot.question ? task?.id : undefined;
+    if (reply === undefined) {
+      setDraft("");
+      if (chosen) setTask();
+    }
     try {
       await manager.submit(
         value,
@@ -115,8 +205,10 @@ export function ChatApp({
         getSettings().systemPrompt,
         getSettings(),
         snapshot.question ? "steer" : mode,
+        chosen,
       );
     } catch (error) {
+      if (chosen) setModes((old) => ({ ...old, [draftKey]: old[draftKey] || chosen }));
       setDrafts((previous) =>
         previous[draftKey] ? previous : { ...previous, [draftKey]: value },
       );
@@ -158,27 +250,29 @@ export function ChatApp({
         />
         <button
           className="zaichat-icon-button"
+          ref={historyToggle}
+          aria-expanded={historyOpen}
           title={t("Chat history")}
           aria-label={t("Chat history")}
           onClick={() => setHistoryOpen((value) => !value)}
         >
-          ☰
+          <HeaderIcon name="history" />
         </button>
         <div className="zaichat-heading">
-          <strong>
-            {!snapshot.active?.title || snapshot.active.title === "New chat"
-              ? t("New chat")
-              : snapshot.active.title}
+          <strong title={title}>
+            {!title || title === "New chat" ? t("New chat") : title}
           </strong>
           <button
+            ref={modelToggle}
+            aria-expanded={Boolean(modelOpen)}
+            title={profile ? profile.displayName + " · " + modelLabel : modelLabel}
             disabled={snapshot.running}
             onClick={() =>
-              profile && onSelectModel ? setModelOpen(true) : onOpenSettings()
+              profile && onSelectModel ? setModelOpen("quick") : onOpenSettings()
             }
           >
-            {profile
-              ? `${profile.model} · ${t(reasoningLabel(profile))} ▾`
-              : t("配置模型")}
+            <span>{modelLabel}</span>
+            {profile && <span aria-hidden="true">▾</span>}
           </button>
         </div>
         <button
@@ -186,14 +280,11 @@ export function ChatApp({
           title={t("Rename")}
           aria-label={t("Rename conversation")}
           onClick={() => {
-            const title = uiWindow().prompt(
-              t("Conversation title"),
-              snapshot.active?.title || "",
-            );
-            if (title != null) manager.renameActive(title);
+            const newTitle = uiWindow().prompt(t("Conversation title"), title);
+            if (newTitle != null) manager.renameActive(newTitle);
           }}
         >
-          ✎
+          <HeaderIcon name="rename" />
         </button>
         <button
           className="zaichat-icon-button"
@@ -201,7 +292,7 @@ export function ChatApp({
           aria-label={t("New chat")}
           onClick={() => manager.newConversation()}
         >
-          ＋
+          <HeaderIcon name="add" />
         </button>
         {onToggleDisplay && (
           <button
@@ -210,14 +301,38 @@ export function ChatApp({
             aria-label={t("切换显示方式")}
             onClick={onToggleDisplay}
           >
-            ▣
+            <HeaderIcon name="window" />
           </button>
         )}
       </div>
 
       <div className="zaichat-body">
+        {historyOpen && (
+          <HistoryPanel
+            manager={manager}
+            entries={snapshot.conversations}
+            activeID={snapshot.active?.id}
+            runningID={snapshot.running ? snapshot.runningConversationID : undefined}
+            close={() => {
+              setHistoryOpen(false);
+              historyToggle.current?.focus();
+            }}
+            exportChat={(entry) =>
+              onExport(
+                manager.exportMarkdown(entry.id),
+                safeFilename(entry.title) + ".md",
+              )
+            }
+          />
+        )}
         <div className="zaichat-main">
-          <div className="zaichat-messages">
+          <div
+            className="zaichat-messages"
+            ref={messagesRef}
+            onScroll={(event) =>
+              positions.current.set(draftKey, event.currentTarget.scrollTop)
+            }
+          >
             {!snapshot.active?.messages.length && (
               <div className="zaichat-empty-state">
                 <img src={`${rootURI}content/icons/icon48.png`} alt="" />
@@ -225,6 +340,22 @@ export function ChatApp({
                 <p>
                   {t("Find, compare, summarize, or organize papers in My Library.")}
                 </p>
+                {profile && (
+                  <div className="zaichat-start-tasks">
+                    {quickTasks.map((entry) => (
+                      <button
+                        key={entry.id}
+                        aria-pressed={task?.id === entry.id}
+                        onClick={() => {
+                          setTask(task?.id === entry.id ? undefined : entry.id);
+                          composerRef.current?.focus();
+                        }}
+                      >
+                        {t(entry.label)}
+                      </button>
+                    ))}
+                  </div>
+                )}
                 {!profile && (
                   <button onClick={onOpenSettings}>{t("Configure a model")}</button>
                 )}
@@ -235,164 +366,201 @@ export function ChatApp({
                 (message) =>
                   !snapshot.question || message.questionID !== snapshot.question.id,
               )
+              .map((message) => answerView(userView(message)))
               .map((message) => (
                 <div
                   key={message.id}
                   className={`zaichat-message ${message.error ? "zaichat-error" : ""}`}
                   data-role={message.role}
+                  data-papers={Boolean(message.sourceRefs?.length)}
                 >
-                  <div className="zaichat-message-bubble">
-                    <div className="zaichat-message-label">
-                      {message.role === "user" ? t("你") : "ZaiChat"}
-                      {message.delivery && (
-                        <span
-                          className="zaichat-delivery"
-                          data-delivery={message.delivery}
-                        >
-                          {t(
-                            message.delivery === "pending"
-                              ? "Guidance pending"
-                              : message.delivery === "applied"
-                                ? "Guidance applied"
-                                : "Not applied; resend if needed",
-                          )}
-                        </span>
+                  <div className="zaichat-answer-body">
+                    <div className="zaichat-message-bubble">
+                      <div className="zaichat-message-label">
+                        {message.role === "user" ? t("你") : "ZaiChat"}
+                        {message.quickTask && (
+                          <span className="zaichat-task-badge">
+                            {t(taskLabel(message.quickTask))}
+                          </span>
+                        )}
+                        {message.delivery && (
+                          <span
+                            className="zaichat-delivery"
+                            data-delivery={message.delivery}
+                          >
+                            {t(
+                              message.delivery === "pending"
+                                ? "Guidance pending"
+                                : message.delivery === "applied"
+                                  ? "Guidance applied"
+                                  : "Not applied; resend if needed",
+                            )}
+                          </span>
+                        )}
+                      </div>
+                      {message.role === "assistant" ? (
+                        <MessageText
+                          text={message.displayText}
+                          sources={message.sourceRefs}
+                          onSource={(source, trigger) =>
+                            showEvidence(message.id, source, trigger)
+                          }
+                        />
+                      ) : (
+                        <div>{message.displayText}</div>
                       )}
                     </div>
-                    {message.role === "assistant" ? (
-                      <MessageText
-                        text={message.displayText}
-                        sources={message.sourceRefs}
-                        onSource={(source) => {
-                          const element =
-                            shellRef.current?.ownerDocument?.getElementById(
-                              `evidence-${message.id}-${source.sourceID}`,
-                            );
-                          if (!element || !source.snippet) {
-                            onLocate(source);
-                            return;
-                          }
-                          const details = element.closest("details");
-                          if (details) details.setAttribute("open", "");
-                          element.scrollIntoView({ block: "center" });
-                          (element as HTMLElement).focus();
-                        }}
+                    {message.role === "assistant" && message.displayText.trim() && (
+                      <AnswerActions
+                        message={message}
+                        retry={
+                          lastMessage?.id === message.id &&
+                          !snapshot.running &&
+                          snapshot.active?.messages.some((m) => m.role === "user")
+                            ? () => {
+                                const selectedProfile = getProfile();
+                                if (selectedProfile)
+                                  void manager.regenerate(
+                                    selectedContext,
+                                    selectedProfile,
+                                    getSettings().systemPrompt,
+                                    getSettings(),
+                                  );
+                                else onOpenSettings();
+                              }
+                            : undefined
+                        }
+                        manager={manager}
+                        window={win}
+                        disabled={snapshot.running || Boolean(snapshot.pendingBatch)}
+                        copy={(value) => copyText(uiWindow(), value)}
                       />
-                    ) : (
-                      <div>{message.displayText}</div>
+                    )}
+                    {Boolean(message.evidenceCoverage?.length) && (
+                      <details>
+                        <summary>{t("本轮全文读取范围（插件记录）")}</summary>
+                        {groupSources(message.evidenceCoverage || []).map((sources) => (
+                          <p
+                            key={`${sources[0].item.libraryID}:${sources[0].item.itemKey}`}
+                          >
+                            {sources[0].label}:{" "}
+                            {[
+                              ...new Set(
+                                sources
+                                  .map((source) => evidenceCoverage(source, t))
+                                  .filter(Boolean),
+                              ),
+                            ].join("；")}
+                          </p>
+                        ))}
+                      </details>
+                    )}
+                    {message.agentEvents?.some(
+                      (event) =>
+                        !["diagnostic", "provider-reasoning"].includes(event.type),
+                    ) ? (
+                      <details className="zaichat-agent-events">
+                        <summary>
+                          {
+                            message.agentEvents.filter(
+                              (event) =>
+                                !["diagnostic", "provider-reasoning"].includes(
+                                  event.type,
+                                ),
+                            ).length
+                          }{" "}
+                          {t("agent events")}
+                        </summary>
+                        <button
+                          className="zaichat-copy-events"
+                          onClick={() =>
+                            void copyText(
+                              win,
+                              compactAgentEvents(
+                                (message.agentEvents || []).filter(
+                                  (event) =>
+                                    !["diagnostic", "provider-reasoning"].includes(
+                                      event.type,
+                                    ),
+                                ),
+                              )
+                                .map((event) => event.summary)
+                                .join("\n"),
+                            )
+                          }
+                        >
+                          {t("Copy events")}
+                        </button>
+                        <div className="zaichat-agent-event-text">
+                          {compactAgentEvents(
+                            message.agentEvents.filter(
+                              (event) =>
+                                !["diagnostic", "provider-reasoning"].includes(
+                                  event.type,
+                                ),
+                            ),
+                          ).map((event) => (
+                            <div key={event.id}>{event.summary}</div>
+                          ))}
+                        </div>
+                      </details>
+                    ) : null}
+                    {getSettings().developerDiagnostics &&
+                    message.agentEvents?.some((event) =>
+                      ["diagnostic", "provider-reasoning"].includes(event.type),
+                    ) ? (
+                      <DeveloperDiagnostics
+                        win={win}
+                        events={message.agentEvents.filter((event) =>
+                          ["diagnostic", "provider-reasoning"].includes(event.type),
+                        )}
+                      />
+                    ) : null}
+                    {message.role === "user" && !snapshot.running && (
+                      <div className="zaichat-message-actions">
+                        <button onClick={() => rerun(message.id, message.displayText)}>
+                          {t("编辑并重试")}
+                        </button>
+                      </div>
                     )}
                   </div>
-                  {message.role === "assistant" && message.displayText.trim() && (
-                    <AnswerActions
-                      message={message}
-                      manager={manager}
-                      window={win}
-                      disabled={snapshot.running || Boolean(snapshot.pendingBatch)}
-                      copy={(value) => copyText(uiWindow(), value)}
-                    />
-                  )}
-                  {Boolean(message.evidenceCoverage?.length) && (
-                    <details>
-                      <summary>{t("本轮全文读取范围（插件记录）")}</summary>
-                      {groupSources(message.evidenceCoverage || []).map((sources) => (
-                        <p
-                          key={`${sources[0].item.libraryID}:${sources[0].item.itemKey}`}
-                        >
-                          {sources[0].label}:{" "}
-                          {[
-                            ...new Set(
-                              sources
-                                .map((source) => evidenceCoverage(source, t))
-                                .filter(Boolean),
-                            ),
-                          ].join("；")}
-                        </p>
-                      ))}
-                    </details>
-                  )}
                   {message.sourceRefs?.length ? (
-                    <div className="zaichat-sources">
-                      {groupSources(message.sourceRefs).map((sources) => (
-                        <SourceCard
-                          key={`${sources[0].item.libraryID}:${sources[0].item.itemKey}`}
-                          source={sources[0]}
-                          sources={sources}
-                          allSources={message.sourceRefs}
-                          anchorPrefix={`evidence-${message.id}-`}
-                          onLocate={onLocate}
-                          onOpen={onOpen}
-                        />
-                      ))}
-                    </div>
-                  ) : null}
-                  {message.agentEvents?.some(
-                    (event) =>
-                      !["diagnostic", "provider-reasoning"].includes(event.type),
-                  ) ? (
-                    <details className="zaichat-agent-events">
-                      <summary>
-                        {
-                          message.agentEvents.filter(
-                            (event) =>
-                              !["diagnostic", "provider-reasoning"].includes(
-                                event.type,
-                              ),
-                          ).length
-                        }{" "}
-                        {t("agent events")}
-                      </summary>
-                      <button
-                        className="zaichat-copy-events"
-                        onClick={() =>
-                          void copyText(
-                            win,
-                            compactAgentEvents(
-                              (message.agentEvents || []).filter(
-                                (event) =>
-                                  !["diagnostic", "provider-reasoning"].includes(
-                                    event.type,
-                                  ),
-                              ),
-                            )
-                              .map((event) => event.summary)
-                              .join("\n"),
-                          )
+                    <PaperCards
+                      message={message}
+                      onOpen={onOpen}
+                      onLocate={onLocate}
+                      activeSource={
+                        citation?.messageID === message.id
+                          ? citation.sourceID
+                          : undefined
+                      }
+                      onReturn={() => {
+                        citation?.trigger.focus({ preventScroll: true });
+                        citation?.trigger.scrollIntoView({ block: "center" });
+                        setCitation(undefined);
+                      }}
+                      disabled={snapshot.running || Boolean(snapshot.pendingBatch)}
+                      onFollow={(ids, compare) => {
+                        try {
+                          manager.useAnswerPapers(message.id, ids);
+                        } catch (error) {
+                          uiWindow().alert(
+                            error instanceof Error ? error.message : String(error),
+                          );
+                          return false;
                         }
-                      >
-                        {t("Copy events")}
-                      </button>
-                      <div className="zaichat-agent-event-text">
-                        {compactAgentEvents(
-                          message.agentEvents.filter(
-                            (event) =>
-                              !["diagnostic", "provider-reasoning"].includes(
-                                event.type,
-                              ),
-                          ),
-                        ).map((event) => (
-                          <div key={event.id}>{event.summary}</div>
-                        ))}
-                      </div>
-                    </details>
-                  ) : null}
-                  {getSettings().developerDiagnostics &&
-                  message.agentEvents?.some((event) =>
-                    ["diagnostic", "provider-reasoning"].includes(event.type),
-                  ) ? (
-                    <DeveloperDiagnostics
-                      win={win}
-                      events={message.agentEvents.filter((event) =>
-                        ["diagnostic", "provider-reasoning"].includes(event.type),
-                      )}
+                        setTask(compare ? "compare" : undefined);
+                        if (compare && !draft.trim())
+                          setDraft(
+                            t(
+                              "Compare the selected papers on their methods, findings and limitations.",
+                            ),
+                          );
+                        composerRef.current?.focus();
+                        return true;
+                      }}
                     />
                   ) : null}
-                  {message.role === "user" && !snapshot.running && (
-                    <div className="zaichat-message-actions">
-                      <button onClick={() => rerun(message.id, message.displayText)}>
-                        {t("编辑并重试")}
-                      </button>
-                    </div>
-                  )}
                 </div>
               ))}
             {snapshot.streamingText && (
@@ -469,7 +637,12 @@ export function ChatApp({
                   </summary>
                   {snapshot.queuedMessages.map((entry) => (
                     <div className="zaichat-queue-entry" key={entry.id}>
-                      <span>{entry.text}</span>
+                      <span>
+                        {entry.quickTask && (
+                          <strong>{t(taskLabel(entry.quickTask))} · </strong>
+                        )}
+                        {entry.text}
+                      </span>
                       <button
                         title={t("Edit queued message")}
                         onClick={() => {
@@ -510,27 +683,33 @@ export function ChatApp({
                 </details>
               )}
             </div>
-            {!snapshot.running && (
-              <div className="zaichat-status">
-                <span className="zaichat-status-dot" data-running={snapshot.running} />
+            {!snapshot.running && snapshot.status !== "Ready" && (
+              <div
+                className="zaichat-status"
+                role="status"
+                data-warning={[
+                  "Completed with tool errors",
+                  "failed",
+                  "Partial evidence",
+                ].includes(snapshot.status)}
+              >
+                <span className="zaichat-status-dot" />
                 <span>{t(snapshot.status)}</span>
-                <span className="zaichat-status-model">
-                  {profile
-                    ? t(
-                        {
-                          auto: "Auto",
-                          "native-tools": "Native tools",
-                          "json-actions": "Strict JSON actions",
-                        }[profile.protocol],
-                      )
-                    : t("No model")}
-                </span>
               </div>
             )}
-
             <div className="zaichat-task-bar">
               <SelectMenu
                 label={t("Search scope")}
+                tooltip={
+                  snapshot.active?.searchScope?.kind === "items"
+                    ? snapshot.active.searchScope.items
+                        .map(
+                          (item, index) =>
+                            index + 1 + ". " + (item.title || item.itemKey),
+                        )
+                        .join("\n")
+                    : undefined
+                }
                 value={snapshot.active?.searchScope?.kind || "all"}
                 disabled={snapshot.running}
                 options={[
@@ -562,38 +741,58 @@ export function ChatApp({
                   }
                 }}
               />
-              <SelectMenu
-                label={t("Quick tasks")}
-                value=""
-                options={[
-                  { value: "", label: t("Quick tasks"), disabled: true },
-                  ...quickTasks.map((task) => ({
-                    value: task.id,
-                    label: t(task.label),
-                  })),
-                ]}
-                onChange={(id) => {
-                  const task = quickTasks.find((entry) => entry.id === id);
-                  if (task) {
-                    setDraft(appendQuickTask(draft, task.prompt));
-                    composerRef.current?.focus();
-                  }
-                }}
-              />
-            </div>
-            <div className="zaichat-composer-meta">
+              <div className="zaichat-task-choice" data-active={Boolean(task)}>
+                <SelectMenu
+                  label={t("Quick tasks")}
+                  disabled={Boolean(snapshot.question)}
+                  value={task?.id || ""}
+                  options={[
+                    { value: "", label: t("Quick tasks"), disabled: true },
+                    ...quickTasks.map((task) => ({
+                      value: task.id,
+                      label: t(task.label),
+                    })),
+                  ]}
+                  onChange={(id) => {
+                    const task = quickTasks.find((entry) => entry.id === id);
+                    if (task) {
+                      setTask(task.id);
+                      composerRef.current?.focus();
+                    }
+                  }}
+                />
+                {task && (
+                  <button
+                    aria-label={t("Clear task")}
+                    title={t("Clear task")}
+                    onClick={() => {
+                      setTask();
+                      composerRef.current?.focus();
+                    }}
+                  >
+                    ×
+                  </button>
+                )}
+              </div>
               <details
                 className="zaichat-token-usage"
                 title={t(
                   "本对话保留记录中，已完成请求由提供商报告的输入+输出累计；不是当前上下文大小或账单。旧记录、失败请求及未报告用量的请求可能缺失。",
                 )}
               >
-                <summary>
-                  {usage.reported
-                    ? t("{count} tokens", { count: usage.totalTokens.toLocaleString() })
-                    : t("Token usage")}
-                </summary>
+                <summary aria-label={t("Token usage")}>◴</summary>
                 <div>
+                  {profile && (
+                    <div>
+                      {t(
+                        {
+                          auto: "Auto",
+                          "native-tools": "Native tools",
+                          "json-actions": "Strict JSON actions",
+                        }[profile.protocol],
+                      )}
+                    </div>
+                  )}
                   {usage.reported
                     ? t("Reported {total} tokens (input {input} / output {output})", {
                         total: usage.totalTokens.toLocaleString(),
@@ -606,35 +805,31 @@ export function ChatApp({
                     : ""}
                 </div>
               </details>
-              <div className="zaichat-context-bar">
-                <button
-                  className="zaichat-context-button"
-                  aria-label={t("Choose context")}
-                  onClick={() => setContextOpen(true)}
-                >
-                  ＋ {t("Context")}
-                  {selectedContext.length ? ` (${selectedContext.length})` : ""}
-                </button>
-                {selectedContext.length > 0 && (
-                  <span className="zaichat-context-summary">
-                    {selectedContext.length
-                      ? selectedContext.map((entry) => entry.label).join(", ")
-                      : ""}
-                  </span>
-                )}
-              </div>
             </div>
             <div className="zaichat-composer">
+              {selectedContext.length > 0 && (
+                <span className="zaichat-context-summary">
+                  {selectedContext.map((entry) => entry.label).join(", ")}
+                </span>
+              )}
               <textarea
                 ref={composerRef}
+                rows={2}
+                title={t(
+                  activeRun && !snapshot.question
+                    ? "Enter uses selected mode · Ctrl/Cmd+Enter queues"
+                    : "Enter 发送 · Shift+Enter 换行",
+                )}
                 aria-label={t("Message")}
                 value={draft}
                 placeholder={t(
                   snapshot.question
                     ? "Type your reply…"
-                    : activeRun
-                      ? "Add a detail or redirect this task…"
-                      : "描述你想找的文献，或提出一个问题…",
+                    : task
+                      ? task.hint
+                      : activeRun
+                        ? "Add a detail or redirect this task…"
+                        : "描述你想找的文献，或提出一个问题…",
                 )}
                 onChange={(event) => setDraft(event.target.value)}
                 onKeyDown={(event) => {
@@ -654,13 +849,14 @@ export function ChatApp({
                 }}
               />
               <div className="zaichat-composer-actions">
-                <span className="zaichat-input-hint">
-                  {t(
-                    activeRun && !snapshot.question
-                      ? "Enter uses selected mode · Ctrl/Cmd+Enter queues"
-                      : "Enter 发送 · Shift+Enter 换行",
-                  )}
-                </span>
+                <button
+                  className="zaichat-context-button"
+                  title={t("Choose context")}
+                  aria-label={t("Choose context")}
+                  onClick={() => setContextOpen(true)}
+                >
+                  ＋{selectedContext.length ? ` (${selectedContext.length})` : ""}
+                </button>
                 {snapshot.running && (
                   <button
                     className="zaichat-stop-button"
@@ -698,26 +894,6 @@ export function ChatApp({
                   )}{" "}
                   ↑
                 </button>
-                {!snapshot.running &&
-                snapshot.active?.messages.some((message) => message.role === "user") ? (
-                  <button
-                    className="zaichat-icon-button"
-                    title={t("Regenerate")}
-                    aria-label={t("Regenerate")}
-                    onClick={() => {
-                      const selectedProfile = getProfile();
-                      if (selectedProfile)
-                        void manager.regenerate(
-                          selectedContext,
-                          selectedProfile,
-                          getSettings().systemPrompt,
-                          getSettings(),
-                        );
-                    }}
-                  >
-                    ↻
-                  </button>
-                ) : null}
               </div>
             </div>
           </div>
@@ -766,7 +942,18 @@ export function ChatApp({
           </div>
         </div>
       )}
-      {modelOpen && profile && loadModels && onSelectModel && (
+      {modelOpen === "quick" && profile && onSelectModel && (
+        <QuickSwitch
+          profile={profile}
+          profiles={getProfiles?.()}
+          defaultProfileID={getDefaultProfileID?.()}
+          manage={onOpenSettings}
+          close={closeModel}
+          advanced={() => (loadModels ? setModelOpen("details") : onOpenSettings())}
+          save={onSelectModel}
+        />
+      )}
+      {modelOpen === "details" && profile && loadModels && onSelectModel && (
         <ModelPicker
           profile={profile}
           profiles={getProfiles?.()}
@@ -774,101 +961,9 @@ export function ChatApp({
           onOpenSettings={onOpenSettings}
           loadModels={loadModels}
           onSave={onSelectModel}
-          onClose={() => setModelOpen(false)}
+          onClose={closeModel}
         />
       )}
-      {historyOpen && (
-        <div
-          className="zaichat-dialog-backdrop"
-          role="presentation"
-          onClick={(event) => {
-            if (event.target === event.currentTarget) setHistoryOpen(false);
-          }}
-        >
-          <div
-            className="zaichat-dialog zaichat-history-dialog"
-            role="dialog"
-            aria-modal="true"
-            aria-label={t("Chat history")}
-          >
-            <div className="zaichat-dialog-header">
-              <strong>{t("Chat history")}</strong>
-              <button
-                aria-label={t("Close chat history")}
-                onClick={() => setHistoryOpen(false)}
-              >
-                ×
-              </button>
-            </div>
-            <input
-              className="zaichat-dialog-search"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder={t("Search chats")}
-            />
-            <div className="zaichat-dialog-list">
-              {conversations.map((conversation) => (
-                <div key={conversation.id} className="zaichat-history-row">
-                  <button
-                    className="zaichat-history-item"
-                    aria-current={conversation.id === snapshot.active?.id}
-                    onClick={() => {
-                      manager.selectConversation(conversation.id);
-                      setHistoryOpen(false);
-                    }}
-                  >
-                    <span className="zaichat-history-title">
-                      {conversation.unreadable ? "⚠ " : ""}
-                      {conversation.title === "New chat"
-                        ? t("New chat")
-                        : conversation.title}
-                    </span>
-                    <time dateTime={conversation.updatedAt}>
-                      {new Date(conversation.updatedAt).toLocaleString(undefined, {
-                        year: "numeric",
-                        month: "short",
-                        day: "numeric",
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      })}
-                    </time>
-                  </button>
-                  <button
-                    className="zaichat-history-delete"
-                    aria-label={t("Delete {title}", { title: conversation.title })}
-                    title={t("Delete conversation")}
-                    onClick={async () => {
-                      if (
-                        uiWindow().confirm(
-                          t("Delete conversation “{title}”?", {
-                            title: conversation.title,
-                          }),
-                        )
-                      )
-                        await manager.deleteConversation(conversation.id);
-                    }}
-                  >
-                    ×
-                  </button>
-                </div>
-              ))}
-            </div>
-            <div className="zaichat-dialog-actions">
-              <button
-                onClick={() =>
-                  void onExport(
-                    manager.exportMarkdown(),
-                    `${safeFilename(snapshot.active?.title || "zaichat-conversation")}.md`,
-                  )
-                }
-              >
-                {t("Export Markdown")}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {contextOpen && (
         <div
           className="zaichat-dialog-backdrop"
@@ -1027,104 +1122,6 @@ function safeFilename(value: string): string {
       .trim()
       .replace(/[. ]+$/g, "")
       .slice(0, 80) || "zaichat-conversation"
-  );
-}
-
-export function SourceCard({
-  source,
-  sources = [source],
-  allSources = sources,
-  anchorPrefix = "",
-  onLocate,
-  onOpen,
-}: {
-  source: SourceReference;
-  sources?: SourceReference[];
-  allSources?: SourceReference[];
-  anchorPrefix?: string;
-  onLocate: (source: SourceReference) => void;
-  onOpen: (source: SourceReference) => void;
-}) {
-  const t = useMenuText();
-  const evidence = evidenceGroups(sources);
-  const openSource = sources.find((entry) => entry.attachment) || source;
-  const attachmentGroups = [
-    ...new Set(
-      evidence.map((entry) =>
-        entry.source.attachment
-          ? `${entry.source.attachment.libraryID}:${entry.source.attachment.itemKey}`
-          : "metadata",
-      ),
-    ),
-  ].map((key) =>
-    evidence.filter(
-      (entry) =>
-        (entry.source.attachment
-          ? `${entry.source.attachment.libraryID}:${entry.source.attachment.itemKey}`
-          : "metadata") === key,
-    ),
-  );
-  return (
-    <div className="zaichat-source-entry">
-      <strong>{source.label}</strong>
-      <div className="zaichat-source-actions">
-        <button onClick={() => onLocate(source)}>{t("定位")}</button>
-        <button onClick={() => onOpen(openSource)}>{t("打开")}</button>
-      </div>
-      {(evidence.length > 0 || evidenceCoverage(source, t)) && (
-        <details className="zaichat-source-evidence">
-          <summary>
-            {t("Evidence and reading coverage")} ·{" "}
-            {t("{count} passages", { count: evidence.length })}
-          </summary>
-          {!evidence.length && <p>{evidenceCoverage(source, t)}</p>}
-          {attachmentGroups.map((group) => (
-            <section key={group[0].ids[0]} className="zaichat-attachment-evidence">
-              <div className="zaichat-source-actions">
-                <strong>
-                  {group[0].source.attachment?.title ||
-                    group[0].source.attachment?.itemKey ||
-                    t("条目元数据")}
-                </strong>
-                {attachmentGroups.length > 1 && group[0].source.attachment && (
-                  <button onClick={() => onOpen(group[0].source)}>
-                    {t("打开此附件")}
-                  </button>
-                )}
-              </div>
-              {group.map((entry) => (
-                <div key={entry.ids[0]} className="zaichat-evidence-passage">
-                  {entry.ids.map((id) => (
-                    <span key={id} id={`${anchorPrefix}${id}`} tabIndex={-1} />
-                  ))}
-                  <small>
-                    {entry.ids
-                      .map(
-                        (id) =>
-                          `[${allSources.findIndex((s) => s.sourceID === id) + 1}]`,
-                      )
-                      .join(" ")}{" "}
-                    ·{" "}
-                    {entry.source.field === "abstract"
-                      ? t("摘要字段")
-                      : entry.source.field === "fulltext"
-                        ? t("附件原文")
-                        : t("证据")}
-                    {entry.source.attachment
-                      ? ` · ${entry.source.attachment.itemKey}`
-                      : ""}
-                  </small>
-                  <p>{entry.source.snippet}</p>
-                  {evidenceCoverage(entry.source, t) && (
-                    <p>{evidenceCoverage(entry.source, t)}</p>
-                  )}
-                </div>
-              ))}
-            </section>
-          ))}
-        </details>
-      )}
-    </div>
   );
 }
 

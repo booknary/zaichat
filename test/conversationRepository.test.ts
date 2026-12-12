@@ -91,3 +91,35 @@ describe("ConversationRepository", () => {
     expect(repository.get("c")?.lastRun?.pendingBatchID).toBeUndefined();
   });
 });
+
+it("persists pins separately and keeps search previews out of the index", async () => {
+  const store = new MemoryStore();
+  const repo = new ConversationRepository(store, "root");
+  await repo.initialize();
+  const chat = repo.create("Example study");
+  chat.messages.push({
+    id: "m",
+    role: "assistant",
+    createdAt: "x",
+    displayText: "A long observation with a distinctive searchTerm.",
+  });
+  repo.update(chat);
+  await repo.flush();
+  const time = repo.list()[0].updatedAt;
+  repo.setPinned(chat.id, true);
+  expect(repo.list()[0].updatedAt).toBe(time);
+  expect(repo.list("SEARCHterm")[0].matchPreview).toContain("searchTerm");
+  expect(repo.list("example")[0].matchPreview).toBeUndefined();
+  expect(repo.list("unknown")).toHaveLength(0);
+  repo.update({ ...chat, title: "New title" });
+  await repo.flush();
+  expect(store.files.get("root/index.json")).not.toContain("searchTerm");
+  const restored = new ConversationRepository(store, "root");
+  await restored.initialize();
+  expect(restored.list()[0]).toMatchObject({ title: "New title", pinned: true });
+  restored.setPinned(chat.id, false);
+  await restored.flush();
+  const again = new ConversationRepository(store, "root");
+  await again.initialize();
+  expect(again.list()[0].pinned).toBeUndefined();
+});

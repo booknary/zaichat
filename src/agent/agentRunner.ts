@@ -1,3 +1,5 @@
+import { taskText } from "../core/quickTasks";
+import { shortIdentifier } from "./identifier";
 import { compactContextRefs } from "../core/contextManager";
 import {
   AgentEvent,
@@ -140,20 +142,24 @@ export class AgentRunner {
         content:
           "The selected search scope is a hard boundary. Do not broaden it. Qualify counts and negative findings to this scope; no hits do not imply absence from My Library. Collection scope includes direct members only.",
       });
-    let userQuery = latestUserText(messages);
-    const writePermissions = requestedWriteTools(userQuery);
+    const rawQuery = latestUserText(messages);
+    const userTask = messages.at(-1)?.quickTask;
+    const identifier = shortIdentifier(rawQuery);
+    let userQuery = taskText(rawQuery, userTask);
+    const writePermissions = requestedWriteTools(rawQuery);
     providerMessages.push({
       role: "system",
       content: `Current date: ${new Date().toISOString().slice(0, 10)}. A publication year equal to the current year is not a future year. For author-only questions prefer search_authors (creator fields, no vectors/PDF). Use match=any for OR and match=all for coauthorship; supply actual names rather than inferred research topics. For a supported answer call finish_answer directly, not a duplicate prose answer first. Before finalizing check counts, dates, qualifiers (up to/only/subsets), and known versus unknown facts. A scanned cache is not a fully read PDF or proof that supplements are absent.`,
     });
     if (
-      /(?:方法|算法|method|algorithm)/iu.test(userQuery) &&
-      /\b[A-Z][A-Z0-9-]{2,}\b/u.test(userQuery)
+      identifier ||
+      (/(?:方法|算法|method|algorithm)/iu.test(rawQuery) &&
+        /\b[A-Z][A-Z0-9-]{2,}\b/u.test(rawQuery))
     ) {
       providerMessages.push({
         role: "system",
         content:
-          "This request contains an ambiguous method acronym. Keep the literal method name as the primary recall anchor. Do not select a discipline from the acronym alone or add inferred domain restrictions. Use the first returned titles/abstracts to disambiguate, then revise terminology if needed. Distinguish actual method execution from citations and ordinary-word matches.",
+          "This request contains a potentially ambiguous identifier. Keep its literal spelling as the primary recall anchor. Do not select a discipline from the acronym alone or add inferred domain restrictions. Use the first returned titles/abstracts to disambiguate, then revise terminology if needed. Distinguish actual method execution from citations and ordinary-word matches. In verification keep the literal spelling and check space/dash variants within existing limits. Separate literal matches from spelling variants and related terms. If multiple fields remain plausible after preview, ask for a short clarification.",
       });
     }
     const previousItems = messages
@@ -820,6 +826,7 @@ export class AgentRunner {
           const result = await this.tools.execute(augmentSearchPlan(call, userQuery), {
             conversationID,
             userQuery,
+            identifier,
             previousItems,
             context,
             maxAttachments: limits.maxAttachments,
@@ -945,6 +952,16 @@ export class AgentRunner {
             result.ok ? "completed" : "failed",
           );
           run.events.push(resultEvent);
+          const coverage = (result.content as { coverage?: unknown })?.coverage;
+          if (
+            Array.isArray(coverage) &&
+            coverage.some(
+              (row) =>
+                row?.state === "attachment-unavailable" ||
+                row?.state === "cache-missing",
+            )
+          )
+            run.partialEvidence = true;
           if (
             result.ok &&
             [
@@ -1202,7 +1219,10 @@ export function buildProviderMessages(
   const selected: ProviderMessage[] = [];
   for (let index = 0; index < messages.length; index++) {
     const message = messages[index];
-    let content = message.displayText;
+    let content =
+      message.role === "user"
+        ? taskText(message.displayText, message.quickTask)
+        : message.displayText;
     if (message.role === "user" && message === messages[messages.length - 1])
       content += `\n\n[EXPLICIT_CONTEXT_REFS]\n${JSON.stringify(compactContextRefs(context.refs))}${context.ephemeralSelection ? `\n[EPHEMERAL_SELECTED_TEXT]\n${context.ephemeralSelection}` : ""}`;
     const nextHasRequiredProtocol = Boolean(

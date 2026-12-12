@@ -12,7 +12,7 @@ import type { ChatSnapshot } from "../src/core/chatManager";
 import type { StoredMessage } from "../src/core/types";
 
 describe("Beta 53 workbench", function () {
-  it("fills editable tasks without sending, selects scope and previews one answer in narrow and detached layouts", async function () {
+  it("selects a removable task without altering or sending the draft, selects scope and previews one answer in narrow and detached layouts", async function () {
     this.timeout(120000);
     const previousRootURI = (globalThis as any).rootURI;
     (globalThis as any).rootURI = "chrome://zaichat/";
@@ -31,6 +31,7 @@ describe("Beta 53 workbench", function () {
       id: "answer",
       role: "assistant",
       displayText: "Synthetic result [S53]",
+      candidateCoverage: { previewed: 8, total: 50, turnUnique: 12 },
       createdAt: "now",
       sourceRefs: [{ sourceID: "S53", item: paper, label: paper.title }],
     };
@@ -111,12 +112,32 @@ describe("Beta 53 workbench", function () {
       ) as HTMLElement;
       task.click();
       await wait();
+      const clearTask = probe.querySelector(
+        '[aria-label="Clear task"]',
+      ) as HTMLButtonElement;
       if (
-        !input.value.startsWith("Unsent draft") ||
-        !input.value.includes("比较") ||
+        input.value !== "Unsent draft" ||
+        !clearTask ||
+        !input.placeholder.includes("compare") ||
         sent.length
       )
         throw Error("Quick task overwrote or sent the draft");
+      clearTask.click();
+      await wait();
+      if (
+        input.value !== "Unsent draft" ||
+        probe.querySelector('[aria-label="Clear task"]') ||
+        sent.length
+      )
+        throw Error("Task cancellation failed");
+      (probe.querySelector('[aria-label="Quick tasks"]') as HTMLButtonElement).click();
+      await wait();
+      (
+        [...probe.querySelectorAll('[role="option"]')].find(
+          (entry) => entry.textContent === "Find papers",
+        ) as HTMLElement
+      ).click();
+      await wait();
       (probe.querySelector('[aria-label="Search scope"]') as HTMLButtonElement).click();
       await wait();
       const options = probe.querySelectorAll('[role="option"]');
@@ -124,23 +145,54 @@ describe("Beta 53 workbench", function () {
       (options[2] as HTMLElement).click();
       await wait();
       if (scopes[0] !== "items") throw Error("Scope selection failed");
-      for (const width of [320, 760]) {
+      for (const width of [320, 380, 480, 760, 820]) {
         probe.style.width = `${width}px`;
         await wait();
         const shell = probe.querySelector(".zaichat-shell")!;
         if (shell.scrollWidth > shell.clientWidth + 2)
           throw Error("New controls overflow the shell");
+        const surface = probe.querySelector(".zaichat-compose-surface")!;
+        if (
+          surface.getBoundingClientRect().height > 165 ||
+          surface.scrollWidth > surface.clientWidth + 2 ||
+          surface.scrollHeight > surface.clientHeight + 2
+        )
+          throw Error(
+            "Oversize composer at " +
+              width +
+              "px: " +
+              surface.getBoundingClientRect().height,
+          );
+        for (const selector of [
+          ".zaichat-composer-actions",
+          ".zaichat-header",
+          ".zaichat-task-bar",
+        ]) {
+          const row = probe.querySelector(selector)!;
+          if (row.scrollWidth > row.clientWidth + 2)
+            throw Error(selector + " overflows at " + width);
+        }
+        await captureUI(probe, "beta55-idle-" + width);
       }
+      const stats = probe.querySelector(".zaichat-search-stats") as HTMLDetailsElement;
+      if (!stats || stats.open || !stats.textContent?.includes("12 unique previews"))
+        throw Error("Missing coverage detail");
       button("Save as note").click();
       await wait();
       if (
         saved.length ||
+        probe
+          .querySelector(".zaichat-note-preview")
+          ?.textContent?.includes("检索记录") ||
         !probe.querySelector(".zaichat-note-preview")?.textContent?.includes("S53")
       )
         throw Error("Preview missing or wrote before confirmation");
       button("Cancel").click();
       await wait();
       if (saved.length) throw Error("Cancel wrote a note");
+      stats.open = true;
+      (stats.querySelector("input") as HTMLInputElement).click();
+      await wait();
       popup = win.openDialog(
         "chrome://zaichat/content/chatWindow.xhtml",
         "",
@@ -157,6 +209,10 @@ describe("Beta 53 workbench", function () {
       await wait();
       if (probe.querySelector('[role="dialog"]')?.ownerDocument !== popup.document)
         throw Error("Note preview opened in the wrong document");
+      if (
+        !probe.querySelector(".zaichat-note-preview")?.textContent?.includes("检索记录")
+      )
+        throw Error("Opt-in counts missing");
       await captureUI(probe, "beta53-note-preview");
       button("Confirm save").click();
       await wait();

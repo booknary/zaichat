@@ -1,30 +1,65 @@
 # ZaiChat
 
-[English](README.md) | [简体中文](README.zh-CN.md)
+**English** | [简体中文](README.zh-CN.md)
 
-A conversational assistant for your **local Zotero library**: find papers from
-imperfect descriptions, ask evidence-grounded questions, compare abstracts, and
-read selected passages without uploading your entire library.
+Search your Zotero library in everyday language, check numbered citations against the evidence, then select papers for a follow-up. You can start with titles and abstracts **without building a vector index**.
 
-**Current release: 0.8.0-beta.54 · Zotero 9–10.0 · Windows x64 CPU semantic runtime.**
+[Download beta.57 XPI](https://github.com/booknary/zaichat/releases/download/v0.8.0-beta.57/zaichat-0.8.0-beta.57.xpi) · [Release notes](https://github.com/booknary/zaichat/releases/tag/v0.8.0-beta.57) · [Provider setup](docs/provider-compatibility.md)
 
-[Download the XPI](https://github.com/booknary/zaichat/releases/download/v0.8.0-beta.54/zaichat-0.8.0-beta.54.xpi)
-· [Release notes](https://github.com/booknary/zaichat/releases/tag/v0.8.0-beta.54)
+Zotero 9–10.0. The optional local semantic runtime requires Windows x64 CPU.
 
-## See it in Zotero
+## Install and open ZaiChat
 
-![ZaiChat English interface](docs/screenshots/en-chat.png)
+1. Download `zaichat-0.8.0-beta.57.xpi`. In **Tools → Plugins**, open the gear menu, choose **Install Plugin From File…** and select the XPI. Restart if prompted. The source ZIP is for development.
+2. In **Settings → ZaiChat**, choose a provider and enter its API base URL, key and chat model ID. Save the profile and test the connection. Options include DeepSeek, Alibaba Cloud Bailian, Volcano Ark, OpenAI and compatible services. Tests and chats may incur fees. A remote provider receives your question and relevant library excerpts. Check that you can share them before sending.
+3. Click the toolbar icon or press **Ctrl/Cmd + Shift + J**. Click the model name in the header to switch saved profiles. To change the startup default, open **Model options**, select **Use as default on startup** and save.
 
-_Actual Zotero 10 screenshots with synthetic papers and an explicitly labeled,
-prewritten demonstration conversation—not live model output. No private library,
-API key, or real conversation is shown. The test Zotero shell uses Chinese while
-the plugin's English and Chinese presentation is tested independently._
+<details>
+<summary>Model switcher and connection tips</summary>
 
-![Chinese interface](docs/screenshots/zh-chat.png)
+<img src="docs/screenshots/beta57/en-model.png" width="480" alt="Saved models grouped by provider with a current checkmark and a separate default label">
 
-## Chat workbench
+Search appears when you have more than four profiles. Changing reasoning settings updates the selected profile. A model in a catalog may lack chat or tool support. Check the region, endpoint and actual model ID against the [provider guide](docs/provider-compatibility.md). Remote endpoints require HTTPS. HTTP is available on loopback.
 
-Use **Search scope** to select My Library, the current collection (direct members), or the currently selected papers. The captured selection stays fixed until you choose again. **Quick tasks** append editable instructions without sending. Each answer offers **Copy answer** with sources and **Save as note** with a target-paper preview and confirmation. Saving makes no model call and can be undone. See [beta.53 notes](docs/releases/0.8.0-beta.53.md). Beta.54 also adds recorded search history, measured candidate counts, and supplementary-evidence checks. [Beta.54 changes](docs/releases/0.8.0-beta.54.md).
+</details>
+
+## Walkthrough · Find two papers and compare their evidence
+
+These screenshots replay real model answers in Zotero using an isolated copy of one collection with 66 public bibliographic records and available abstracts. The demo excludes PDFs and private notes. Switching the interface to English preserves the original Chinese questions and answers. The prompts below are translations you can adapt.
+
+### 1. Limit the search to one collection
+
+Select a collection in Zotero. The example uses **2-Publux-文献阅读**. Above the chat input choose **Scope: My Library → Use current collection (direct members)**. Verify the name. Subcollections are excluded. If you change collections in Zotero, select the scope again to update it.
+
+> Find two papers in this collection about polyploidy and environmental change. Using just the abstracts, summarize each in one sentence and cite the sources.
+
+<img src="docs/screenshots/beta57/en-scope.png" width="540" alt="Collection selected in the scope menu above the first question">
+
+**Scope** controls where the plugin searches. The **+** button adds context to one message. You can search a collection without adding it as context.
+
+### 2. Send the question and check the citations
+
+Click **Send**. This example returned papers by Chen and Chang. Click **[1]** to open the first paper's evidence. Check whether the card shows an abstract, full-text excerpts or metadata only. The cards appear beside the answer on a wide screen and below it on a narrow one. Click **Back to citation** to resume reading.
+
+![Real answer with two numbered citations and two paper cards](docs/screenshots/beta57/en-chat.png)
+
+The quick task visible in the input applies to the next message. The **Search record** can show more previewed papers than cited papers. This answer uses two abstracts. Use **Locate** or **Open** to check a record or an available attachment.
+
+### 3. Compare only those papers
+
+The screenshot shows the selection before you click. Check both cards and click **Compare** above the cards. The **Compare papers** quick task near the input does not restrict the search on its own. Verify the scope shows two selected papers. ZaiChat fills an empty draft and preserves existing text. Edit the draft and send when ready.
+
+> Compare these two abstracts. Which statements describe observations and which are the authors' interpretations? Give two sentences per paper and cite the sources.
+
+<img src="docs/screenshots/beta57/en-compare.png" width="510" alt="Two selected papers with Ask about selection and Compare controls">
+
+Here, the second paper discusses the first study. Check whether two papers represent independent observations. For one paper, use **Ask about selection**. To search more broadly, reset the scope to the collection or **My Library**. Clearing a quick task leaves the scope in place.
+
+### 4. Keep the result
+
+Use **Copy answer** to include sources. To create a child note, choose **Save as note**, select the parent paper, review the preview and confirm. Saving makes no model call and can be undone.
+
+Open **Chat history** at the upper left to search titles and messages. Use **⋯** to pin, rename, export Markdown or delete a conversation. Drafts stay separate while switching chats in the same view. Save important text before closing the window.
 
 ## What it does
 
@@ -44,36 +79,6 @@ Use **Search scope** to select My Library, the current collection (direct member
 - **Approve limited writes:** create child notes, add tags, or relate papers. These
   require approval; undo is conflict-checked. No autonomous collection reorganization.
 - **Choose sidebar or window:** switch display mode without discarding a draft.
-
-![Explicit context selection](docs/screenshots/zh-context.png)
-
-## Install and configure
-
-1. Download **`zaichat-0.8.0-beta.54.xpi`** from the Release. Do not install the
-   automatically generated source-code ZIP as a plugin.
-2. In Zotero, open **Tools → Plugins** (the wording may vary by locale), choose
-   **Install Plugin From File…**, and select the XPI. Restart if Zotero requests it.
-3. Open **Zotero Settings → ZaiChat**. Enter your OpenAI-compatible API base URL,
-   API key and exact chat-model ID. Save the profile. “Fetch model list” can help
-   select an ID; listing does not guarantee chat/tool support.
-4. Open ZaiChat from its toolbar button, Tools menu, item context menu, or
-   **Ctrl/Cmd+Shift+J**. A configured provider is needed for model answers.
-
-This release supports Chat Completions and platform
-profiles for DeepSeek, Volcano Ark, Bailian and OpenAI, including Responses routing
-for OpenAI reasoning models. See [provider setup and limitations](docs/provider-compatibility.md).
-![Model and reasoning controls](docs/screenshots/en-model.png)
-
-Examples include compatible OpenAI/OpenRouter/DeepSeek endpoints and local
-servers. Provider behavior varies; only use documented capabilities. Reasoning
-levels follow plugin adapter rules, not the model-list endpoint. HTTPS is required
-except for loopback local servers. Connection tests make small provider requests
-and may incur charges. Downloads use TLS verification; no proxy bypass is applied.
-
-Menus follow Zotero's language: Chinese for Chinese locales, English otherwise.
-User messages, paper titles, evidence, prompts and search terminology are **not**
-translated merely because the interface language changes. Technical diagnostics
-may retain original provider/tool wording.
 
 ## Optional local semantic search
 
@@ -106,6 +111,8 @@ model has its own index; switching does not delete previous models/indexes.
   semantic deployment is not supported by this release.
 
 ## Privacy, limits and safety
+
+Switching providers within a conversation can send earlier questions and answers to the new provider on your next request. Start a new chat to keep that context separate.
 
 “Local-first” does **not** mean model requests are offline. Your configured chat
 provider receives questions, selected context and bounded candidate/evidence text.
@@ -149,7 +156,7 @@ Rebuilding the worker is a separate, dependency-locked release-engineering task.
 Build output is `.scaffold/build/zaichat-<version>.xpi`; versioned backups go to
 `releases/`. Updates are manual in this release; no automatic-update feed is enabled.
 
-Zotero 10.0.6 is the native validation target; Zotero 9 compatibility is retained
+Zotero 10.0.10 is the native validation target; Zotero 9 compatibility is retained
 with fallback/unit coverage. Small's deployment and index foundation have existing
 regression coverage; every model/provider/platform combination is not certified.
 

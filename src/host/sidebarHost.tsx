@@ -93,18 +93,21 @@ export class SidebarHost {
             onSelectModel={(selection) => {
               if (this.manager.getSnapshot().running)
                 throw new Error(t("请等待当前回答完成后切换模型。"));
-              const { profileID, makeDefault, ...modelSettings } = selection;
+              const { profileID, makeDefault, activateOnly, ...modelSettings } =
+                selection;
               const profile = profileID
                 ? readModelProfiles().find((entry) => entry.id === profileID)
                 : this.getProfile();
               if (!profile) throw new Error(t("请先配置提供商。"));
-              writeModelProfiles(
-                readModelProfiles().map((entry) =>
-                  entry.id === profile.id ? { ...entry, ...modelSettings } : entry,
-                ),
-              );
+              if (!activateOnly)
+                writeModelProfiles(
+                  readModelProfiles().map((entry) =>
+                    entry.id === profile.id ? { ...entry, ...modelSettings } : entry,
+                  ),
+                );
               this.selectedProfileID = profile.id;
-              if (makeDefault) setPref("defaultModelProfileID", profile.id);
+              if (!activateOnly && makeDefault)
+                setPref("defaultModelProfileID", profile.id);
               this.manager.settingsChanged();
             }}
             getSettings={this.getSettings}

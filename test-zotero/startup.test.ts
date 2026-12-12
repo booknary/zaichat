@@ -374,6 +374,12 @@ describe("ZaiChat startup", function () {
         throw new Error("Chat model label did not refresh");
       toggle.click();
       await Zotero.Promise.delay(100);
+      const options = wrapper.querySelector(
+        ".zaichat-model-details",
+      ) as HTMLButtonElement;
+      if (!options) throw Error("Missing quick model switch");
+      options.click();
+      await Zotero.Promise.delay(100);
       const dialog = wrapper.querySelector(
         '[role="dialog"][aria-label="' + t("切换模型") + '"]',
       );

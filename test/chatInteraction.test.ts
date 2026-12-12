@@ -353,3 +353,133 @@ it("persists a selected scope with queued work and restores it on restart", asyn
     vi.unstubAllGlobals();
   }
 });
+
+it("keeps tasks and coverage with their own turns through queue and retry", async () => {
+  const f = await fixture();
+  const running = f.manager.submit(
+    "Topic",
+    [],
+    profile,
+    "System",
+    limits,
+    "steer",
+    "find",
+  );
+  expect(f.calls[0].messages[0]).toMatchObject({
+    displayText: "Topic",
+    quickTask: "find",
+  });
+  expect(f.manager.getSnapshot().active?.title).toBe("Topic");
+  const counts = { previewed: 9, total: 30, turnUnique: 15 };
+  f.calls[0].run.candidateCoverage = counts;
+  await f.manager.submit(
+    "Check protocols",
+    [],
+    profile,
+    "System",
+    limits,
+    "queue",
+    "methods",
+  );
+  f.finish(0);
+  await vi.waitFor(() => expect(f.calls).toHaveLength(2));
+  expect(f.calls[1].messages.at(-1)).toMatchObject({
+    displayText: "Check protocols",
+    quickTask: "methods",
+  });
+  expect(f.calls[1].messages[1]).toMatchObject({
+    displayText: "Completed",
+    candidateCoverage: counts,
+  });
+  f.finish(1);
+  await running;
+  const retry = f.manager.regenerate([], profile, "System", limits);
+  await vi.waitFor(() => expect(f.calls).toHaveLength(3));
+  expect(f.calls[2].messages.at(-1)).toMatchObject({
+    displayText: "Check protocols",
+    quickTask: "methods",
+  });
+  f.finish(2);
+  await retry;
+});
+
+it("restricts a follow-up to referenced personal-library papers without sending on selection", async () => {
+  const f = await fixture();
+  const items = ["ITEMA", "ITEMB", "ITEMC"].map((key) => ({
+    libraryID: 1,
+    key,
+    deleted: false,
+    isRegularItem: () => true,
+    getField: () => key,
+  }));
+  const resolve = (library: number, key: string) =>
+    items.find((p) => p.libraryID === library && p.key === key);
+  vi.stubGlobal("Zotero", {
+    Libraries: { userLibraryID: 1 },
+    Items: {
+      getByLibraryAndKey: resolve,
+      getByLibraryAndKeyAsync: async (library: number, key: string) =>
+        resolve(library, key),
+    },
+  });
+  try {
+    const previous = f.send("Find");
+    f.calls[0].resolve({
+      run: { ...f.calls[0].run, status: "completed" },
+      answer: "Results",
+      sources: ["ITEMA", "ITEMB", "ITEMC", "ITEMA", "OTHER"].map((itemKey, i) => ({
+        sourceID: "src-" + i,
+        item: { libraryID: i === 4 ? 2 : 1, itemKey },
+        label: itemKey,
+      })),
+    });
+    await previous;
+    const id = f.manager.getSnapshot().active!.messages.at(-1)!.id;
+    for (const ids of [[], ["src-4"], ["src-1", "forged"]])
+      expect(() => f.manager.useAnswerPapers(id, ids)).toThrow();
+    expect(() => f.manager.useAnswerPapers("other", ["src-1"])).toThrow();
+    expect(f.manager.getSnapshot().active?.searchScope).toBeUndefined();
+    f.manager.useAnswerPapers(id, ["src-0", "src-3", "src-2"]);
+    expect(f.calls).toHaveLength(1);
+    const before = f.manager.getSnapshot().active?.searchScope;
+    items[1].deleted = true;
+    expect(() => f.manager.useAnswerPapers(id, ["src-0", "src-1"])).toThrow();
+    expect(f.manager.getSnapshot().active?.searchScope).toEqual(before);
+    const running = f.send("Compare");
+    await vi.waitFor(() => expect(f.calls).toHaveLength(2));
+    expect(f.calls[1].context.scopeItemKeys).toEqual(["1:ITEMA", "1:ITEMC"]);
+    expect(f.calls[1].context.refs.items.map((item: any) => item.itemKey)).toEqual([
+      "ITEMA",
+      "ITEMC",
+    ]);
+    expect(() => f.manager.useAnswerPapers(id, ["src-0"])).toThrow();
+    f.finish(1);
+    await running;
+    items[0].deleted = true;
+    await expect(f.send("Again")).rejects.toThrow("不可用");
+    expect(f.calls).toHaveLength(2);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("keeps the active chat and edits intact when managing other history entries", async () => {
+  const f = await fixture();
+  const first = f.manager.getSnapshot().active!.id;
+  f.manager.newConversation();
+  const second = f.manager.getSnapshot().active!.id;
+  f.manager.renameConversation(first, "Named first");
+  f.manager.pinConversation(first, true);
+  expect(f.manager.exportMarkdown(first)).toContain("Named first");
+  expect(f.manager.getSnapshot().active!.id).toBe(second);
+  expect(
+    f.manager.getSnapshot().conversations.find((e) => e.id === first)?.pinned,
+  ).toBe(true);
+  const pending = f.send("Test");
+  f.manager.renameConversation(second, "In progress");
+  f.finish(0);
+  await pending;
+  expect(f.manager.getSnapshot().active!.title).toBe("In progress");
+  await f.manager.deleteConversation(first);
+  expect(() => f.manager.exportMarkdown(first)).toThrow();
+});

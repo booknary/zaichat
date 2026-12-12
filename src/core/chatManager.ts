@@ -18,7 +18,9 @@ import { createID, nowISO } from "../utils/ids";
 import { WriteExecutor } from "../host/writeExecutor";
 import { SearchLearningRepository } from "./searchLearningRepository";
 import { isRegularItem } from "../host/itemTypes";
-import { answerNoteHTML } from "./answerExport";
+import { userView, taskText, displayTitle } from "./quickTasks";
+import type { QuickTaskID } from "./types";
+import { answerNoteHTML, answerView, candidateCoverageText } from "./answerExport";
 import { cloneJSON } from "../utils/clone";
 import { applySearchScope, captureSearchScope } from "../host/searchScope";
 
@@ -104,6 +106,38 @@ export class ChatManager {
     this.repository.update(conversation);
     this.emit();
   }
+  useAnswerPapers(messageID: string, sourceIDs: string[]): void {
+    if (this.running || this.preparing || this.pendingBatch || this.savingNote)
+      throw new Error("请等待任务或写入完成，再切换检索范围。");
+    const conversation = this.active();
+    const message = conversation.messages.find(
+      (m) => m.id === messageID && m.role === "assistant",
+    );
+    const sources = new Map(message?.sourceRefs?.map((s) => [s.sourceID, s]));
+    const items = new Map<string, ZoteroObjectRef>();
+    for (const id of sourceIDs) {
+      const ref = sources.get(id)?.item;
+      if (!ref || ref.libraryID !== Zotero.Libraries.userLibraryID)
+        throw new Error("请选择本条回答中属于我的文库的文献。");
+      const item = Zotero.Items.getByLibraryAndKey(ref.libraryID, ref.itemKey);
+      if (
+        !item ||
+        item.deleted ||
+        !isRegularItem(item) ||
+        item.libraryID !== ref.libraryID
+      )
+        throw new Error("所选文献已不可用，请检查文库后重新选择。");
+      items.set(item.key, {
+        libraryID: item.libraryID,
+        itemKey: item.key,
+        title: String(item.getField("title")),
+      });
+    }
+    if (!items.size) throw new Error("请至少选择一篇文献。");
+    conversation.searchScope = { kind: "items", items: [...items.values()] };
+    this.repository.update(conversation);
+    this.emit();
+  }
   private buildContext(
     selected: AvailableContext[],
   ): ContextEnvelope | Promise<ContextEnvelope> {
@@ -131,9 +165,20 @@ export class ChatManager {
     this.emit();
   }
   renameActive(title: string): void {
-    const conversation = this.active();
+    this.renameConversation(this.active().id, title);
+  }
+  renameConversation(id: string, title: string): void {
+    const conversation =
+      this.runningConversation?.id === id
+        ? this.runningConversation
+        : this.repository.get(id);
+    if (!conversation) return;
     conversation.title = title.trim().slice(0, 120) || "New chat";
     this.repository.update(conversation);
+    this.emit();
+  }
+  pinConversation(id: string, pinned: boolean): void {
+    this.repository.setPinned(id, pinned);
     this.emit();
   }
   async deleteActive(): Promise<void> {
@@ -154,8 +199,10 @@ export class ChatManager {
   searchConversations(query: string) {
     return this.repository.list(query);
   }
-  exportMarkdown(): string {
-    return conversationMarkdown(this.active());
+  exportMarkdown(id?: string): string {
+    const conversation = id ? this.repository.get(id) : this.active();
+    if (!conversation) throw new Error("Conversation is unavailable");
+    return conversationMarkdown(conversation);
   }
 
   async submit(
@@ -165,9 +212,20 @@ export class ChatManager {
     systemPrompt: string,
     limits: RunLimits,
     mode: "steer" | "queue" = "steer",
+    quickTask?: QuickTaskID,
   ): Promise<void> {
     if (!text.trim()) return;
-    if (!this.running) return this.send(text, selected, profile, systemPrompt, limits);
+    if (!this.running)
+      return this.send(
+        text,
+        selected,
+        profile,
+        systemPrompt,
+        limits,
+        undefined,
+        undefined,
+        quickTask,
+      );
     const conversation = this.active();
     const built = this.buildContext(selected);
     const context = built instanceof Promise ? await built : built;
@@ -180,18 +238,24 @@ export class ChatManager {
         limits,
         context,
         conversation.id,
+        quickTask,
       );
     if (mode === "steer" && this.runningConversation?.id === conversation.id) {
       const message: StoredMessage = {
         id: createID("msg"),
         role: "user",
+        quickTask,
         displayText: text.trim(),
         createdAt: nowISO(),
         contextRefs: cloneJSON(context.refs),
         delivery: "pending",
         followUp: this.question ? "clarification" : "steer",
       };
-      this.agentRunner.steer({ id: message.id, text: message.displayText, context });
+      this.agentRunner.steer({
+        id: message.id,
+        text: taskText(message.displayText, quickTask),
+        context,
+      });
       conversation.messages.push(message);
       this.repository.update(conversation);
       this.status = "Guidance pending";
@@ -211,6 +275,7 @@ export class ChatManager {
       throw new Error("Queue accepts at most 20 messages of 6000 characters each");
     const queued: QueuedChatMessage = {
       id: createID("queued"),
+      quickTask,
       text: text.trim(),
       createdAt: nowISO(),
       contextRefs: cloneJSON(context.refs),
@@ -343,6 +408,7 @@ export class ChatManager {
     },
     preparedContext?: ContextEnvelope,
     conversationID?: string,
+    quickTask?: QuickTaskID,
   ): Promise<void> {
     if (this.running || this.preparing) throw new Error("Another Agent run is active");
     const conversation = conversationID
@@ -363,6 +429,7 @@ export class ChatManager {
       );
     const coverageByAttachment = new Map<string, SourceReference>();
     const user: StoredMessage = {
+      quickTask,
       id: createID("msg"),
       role: "user",
       displayText: text.trim(),
@@ -390,9 +457,9 @@ export class ChatManager {
     try {
       const result = await this.agentRunner.run(
         conversation.id,
-        conversation.messages.filter(
-          (message) => !message.delivery || message.delivery === "applied",
-        ),
+        conversation.messages
+          .filter((message) => !message.delivery || message.delivery === "applied")
+          .map((message) => answerView(userView(message))),
         context,
         profile,
         systemPrompt,
@@ -479,11 +546,11 @@ export class ChatManager {
         conversation.messages.push({
           id: createID("msg"),
           role: "assistant",
-          displayText:
-            (result.answer || result.run.error || result.run.status) +
-            (result.run.status === "completed" && result.run.candidateCoverage
-              ? "\n\n" + candidateCoverageText(result.run.candidateCoverage)
-              : ""),
+          displayText: result.answer || result.run.error || result.run.status,
+          candidateCoverage:
+            result.run.status === "completed"
+              ? result.run.candidateCoverage
+              : undefined,
           createdAt: nowISO(),
           sourceRefs: result.sources,
           evidenceCoverage: [...coverageByAttachment.values()],
@@ -547,6 +614,7 @@ export class ChatManager {
       runtime.limits,
       runtime.context,
       conversation.id,
+      next.message.quickTask,
     );
   }
 
@@ -578,10 +646,24 @@ export class ChatManager {
     const context = built instanceof Promise ? await built : built;
     if (this.activeID !== conversation.id)
       throw new Error("Conversation changed while preparing scope");
+    const original = conversation.messages[index];
+    const prior = userView(original);
+    const updatedText = text === original.displayText ? prior.displayText : text;
+    if (index === 0 && conversation.title === original.displayText.slice(0, 60))
+      conversation.title = updatedText.trim().slice(0, 60);
     conversation.messages = conversation.messages.slice(0, index);
     this.pendingBatch = undefined;
     this.repository.update(conversation);
-    await this.send(text, selectedContext, profile, systemPrompt, limits, context);
+    await this.send(
+      updatedText,
+      selectedContext,
+      profile,
+      systemPrompt,
+      limits,
+      context,
+      undefined,
+      prior.quickTask,
+    );
   }
   async regenerate(
     selectedContext: AvailableContext[],
@@ -635,7 +717,11 @@ export class ChatManager {
     }
     return [...targets.values()];
   }
-  async saveAnswerNote(messageID: string, target: ZoteroObjectRef): Promise<void> {
+  async saveAnswerNote(
+    messageID: string,
+    target: ZoteroObjectRef,
+    includeCoverage = false,
+  ): Promise<void> {
     if (this.running || this.preparing || this.pendingBatch || this.savingNote)
       throw new Error("请等待任务或写入完成，再保存笔记。");
     const conversation = this.active();
@@ -655,7 +741,7 @@ export class ChatManager {
           kind: "create-note",
           target,
           label: "Save answer as note",
-          html: answerNoteHTML(message),
+          html: answerNoteHTML(message, includeCoverage),
         },
       ],
     };
@@ -730,11 +816,7 @@ export class ChatManager {
   }
 }
 
-export function candidateCoverageText(
-  counts: NonNullable<AgentRun["candidateCoverage"]>,
-): string {
-  return `检索记录 · 当前计划已展示 ${counts.previewed}/${counts.total} 篇，尚未在该计划展示 ${counts.total - counts.previewed} 篇。本轮跨计划去重后共展示 ${counts.turnUnique} 篇。`;
-}
+export { candidateCoverageText };
 
 interface RunLimits {
   maxToolCalls: number;
@@ -743,8 +825,12 @@ interface RunLimits {
 }
 
 export function conversationMarkdown(conversation: ChatConversation): string {
-  return `# ${conversation.title}\n\n${conversation.messages
-    .map((message) => {
+  return `# ${displayTitle(conversation)}\n\n${conversation.messages
+    .map((original) => {
+      const message = answerView(userView(original));
+      const counts = message.candidateCoverage
+        ? "\n\n" + candidateCoverageText(message.candidateCoverage)
+        : "";
       const sources = message.sourceRefs?.length
         ? `\n\n### Sources\n\n${message.sourceRefs
             .map((source) => `- ${source.label} (${source.sourceID})`)
@@ -758,7 +844,7 @@ export function conversationMarkdown(conversation: ChatConversation): string {
             .map((event) => `- ${event.summary}`)
             .join("\n")}\n\n</details>`
         : "";
-      return `## ${message.role === "user" ? "You" : message.role === "assistant" ? "ZaiChat" : "Tool"}\n\n${message.displayText}${sources}${events}`;
+      return `## ${message.role === "user" ? "You" : message.role === "assistant" ? "ZaiChat" : "Tool"}\n\n${message.displayText}${sources}${counts}${events}`;
     })
     .join("\n\n")}`;
 }
@@ -775,6 +861,8 @@ export function finalRunStatus(run: AgentRun): string {
   const repairMessages = new Set([
     "Citation repair needed: use current evidence IDs",
     "Answer needs evidence/qualification repair",
+    "First answer requires nonempty text",
+    "Tool finish_answer failed: No rejected answer draft exists in this run",
     "Answer citation repair requires a contextual source: select supporting source IDs",
   ]);
   const repaired = (event: AgentRun["events"][number]) =>
@@ -782,5 +870,6 @@ export function finalRunStatus(run: AgentRun): string {
     repairMessages.has(event.summary) &&
     acceptedIndex > run.events.indexOf(event);
   if (errors.some((event) => !repaired(event))) return "Completed with tool errors";
+  if (run.partialEvidence) return "Partial evidence";
   return errors.length ? "Completed after answer repair" : "Ready";
 }

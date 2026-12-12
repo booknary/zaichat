@@ -10,7 +10,7 @@ import { useMenuText } from "./menuLocale";
 export type ModelSelection = Pick<
   ModelProfile,
   "model" | "reasoningEnabled" | "reasoningEffort" | "reasoningMode"
-> & { profileID?: string; makeDefault?: boolean };
+> & { profileID?: string; makeDefault?: boolean; activateOnly?: boolean };
 export function ModelPicker({
   profile,
   profiles = [profile],
@@ -49,6 +49,9 @@ export function ModelPicker({
   return (
     <div
       className="zaichat-dialog-backdrop"
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && !event.defaultPrevented) onClose();
+      }}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -82,6 +85,7 @@ export function ModelPicker({
             onChange={(id) => {
               const next = profiles.find((entry) => entry.id === id);
               if (!next) return;
+              setMakeDefault(false);
               setSelectedProfile(next);
               setModel(next.model);
               setModels([next.model]);

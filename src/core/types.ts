@@ -121,6 +121,8 @@ export type StoredProtocolMessage =
     };
 
 export interface StoredMessage {
+  quickTask?: QuickTaskID;
+  candidateCoverage?: AgentRun["candidateCoverage"];
   id: string;
   role: MessageRole;
   displayText: string;
@@ -139,6 +141,7 @@ export interface StoredMessage {
 }
 
 export interface AgentRun {
+  partialEvidence?: boolean;
   candidateCoverage?: { previewed: number; total: number; turnUnique: number };
   id: string;
   conversationID: string;
@@ -171,7 +174,10 @@ export interface PendingUserQuestion {
   choices: string[];
 }
 
+export type QuickTaskID = "find" | "compare" | "summarize" | "methods";
+
 export interface QueuedChatMessage {
+  quickTask?: QuickTaskID;
   id: string;
   text: string;
   createdAt: string;
@@ -180,6 +186,8 @@ export interface QueuedChatMessage {
 }
 
 export interface ConversationIndexEntry {
+  pinned?: boolean;
+  matchPreview?: string;
   id: string;
   title: string;
   createdAt: string;

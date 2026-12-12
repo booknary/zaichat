@@ -6,6 +6,11 @@
 }
 
 .zaichat-shell {
+  container-type: inline-size;
+  --zaichat-panel: color-mix(in srgb, CanvasText 4%, Canvas);
+  --zaichat-tint: color-mix(in srgb, var(--zaichat-accent) 12%, Canvas);
+  --zaichat-muted: color-mix(in srgb, CanvasText 68%, Canvas);
+  --zaichat-border: color-mix(in srgb, CanvasText 15%, Canvas);
   --zaichat-font-body: max(14px, 1rem);
   --zaichat-font-small: calc(var(--zaichat-font-body) * 0.93);
   --zaichat-font-heading: calc(var(--zaichat-font-body) * 1.07);
@@ -18,7 +23,7 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: var(--material-background, Canvas);
+  background: Canvas;
   color: CanvasText;
   border-inline-start: 1px solid var(--zaichat-border);
   font: menu;
@@ -111,43 +116,10 @@
   padding: 0;
 }
 .zaichat-body {
+  position: relative;
   display: flex;
   flex: 1;
   min-height: 0;
-}
-.zaichat-history-item {
-  display: block;
-  width: 100%;
-  text-align: start;
-  justify-content: flex-start;
-  padding: 7px;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.zaichat-history-row {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 4px;
-}
-.zaichat-history-row .zaichat-history-item {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-.zaichat-history-delete {
-  flex: 0 0 auto;
-  width: 30px;
-  min-width: 30px;
-  min-height: 30px;
-  padding: 0;
-  color: var(--zaichat-danger);
-}
-.zaichat-history-item[aria-current="true"] {
-  background: color-mix(in srgb, var(--zaichat-accent) 15%, transparent);
 }
 .zaichat-main {
   display: flex;
@@ -274,7 +246,7 @@
 .zaichat-message[data-role="user"] > .zaichat-message-bubble {
   --zaichat-bubble-fill: color-mix(in srgb, CanvasText 6%, Canvas);
 }
-.zaichat-message[data-role="assistant"] > .zaichat-message-bubble {
+.zaichat-message[data-role="assistant"] .zaichat-message-bubble {
   padding: 0;
   border-radius: 0;
   background: transparent;
@@ -308,7 +280,7 @@
   max-height: 76%;
   overflow: hidden;
   padding: 8px 12px 12px;
-  background: var(--material-background, Canvas);
+  background: Canvas;
   border-top: 1px solid var(--zaichat-border);
 }
 .zaichat-compose-surface > :not(.zaichat-interaction-panels) {
@@ -327,9 +299,9 @@
   border: 0;
 }
 .zaichat-compose-surface .zaichat-composer {
-  gap: 8px;
-  margin-top: 6px;
-  padding: 10px;
+  gap: 4px;
+  margin-top: 4px;
+  padding: 7px 9px;
   border: 1px solid var(--zaichat-border);
   border-radius: 14px;
   background: color-mix(in srgb, CanvasText 2%, Canvas);
@@ -338,8 +310,9 @@
   border-color: var(--zaichat-accent);
 }
 .zaichat-compose-surface .zaichat-composer textarea {
-  min-height: 72px;
-  max-height: 180px;
+  min-height: 42px;
+  max-height: 150px;
+  resize: none;
   padding: 2px;
   border: 0;
   outline: none;
@@ -438,12 +411,202 @@
   margin-top: 12px;
   padding-top: 12px;
 }
-.zaichat-source-entry {
-  padding: 10px 4px;
+.zaichat-message .zaichat-sources {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  margin-top: 14px;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.zaichat-sources .zaichat-source-entry {
+  position: relative;
+  padding: 13px 15px;
+  border: 1px solid var(--zaichat-border);
+  border-radius: 13px;
+  background: color-mix(in srgb, CanvasText 2%, Canvas);
+  color: CanvasText;
+  font-size: var(--zaichat-font-body);
+}
+.zaichat-sources .zaichat-source-entry[data-selected="true"] {
+  border-color: var(--zaichat-accent);
+  background: color-mix(in srgb, var(--zaichat-accent) 5%, Canvas);
+}
+.zaichat-paper-title {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: start;
+  line-height: 1.45;
+}
+.zaichat-paper-title input[type="checkbox"] {
+  width: 17px;
+  height: 17px;
+  margin: 2px 0;
+  cursor: pointer;
+  accent-color: var(--zaichat-accent);
+}
+.zaichat-paper-title strong {
+  font-weight: 600;
+}
+.zaichat-paper-number {
+  color: var(--zaichat-accent);
+  font-weight: 650;
+}
+.zaichat-paper-meta {
+  color: var(--zaichat-muted);
+  font-size: var(--zaichat-font-small);
+  line-height: 1.5;
+  margin: 5px 0 0;
+}
+.zaichat-paper-tools,
+.zaichat-follow-panel,
+.zaichat-source-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--zaichat-font-small);
+}
+.zaichat-paper-tools > span {
+  color: var(--zaichat-muted);
+}
+.zaichat-shell .zaichat-paper-tools > button,
+.zaichat-follow-panel > span + button {
+  margin-inline-start: auto;
+}
+.zaichat-paper-tools > button,
+.zaichat-source-actions button,
+.zaichat-shell .zaichat-back-citation {
   background: transparent;
 }
-.zaichat-source-entry + .zaichat-source-entry {
+.zaichat-shell .zaichat-sources button {
+  padding: 4px 8px;
+  font-size: var(--zaichat-font-small);
+  min-height: 27px;
+}
+.zaichat-follow-panel[data-sticky="true"] {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+.zaichat-follow-panel {
+  padding: 7px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--zaichat-accent) 10%, Canvas);
+  box-shadow: 0 2px 6px rgb(0 0 0 / 7%);
+}
+.zaichat-evidence-level {
+  margin-inline-end: auto;
+  border-radius: 6px;
+  padding: 2px 6px;
+  line-height: 1.4;
+  background: color-mix(in srgb, CanvasText 6%, Canvas);
+}
+.zaichat-evidence-level[data-level="fulltext"] {
+  color: color-mix(in srgb, #13936e 68%, CanvasText);
+  background: color-mix(in srgb, #13936e 12%, Canvas);
+}
+.zaichat-evidence-level[data-level="abstract"] {
+  color: var(--zaichat-accent);
+  background: color-mix(in srgb, var(--zaichat-accent) 10%, Canvas);
+}
+.zaichat-sources .zaichat-source-evidence {
   border-top: 1px solid var(--zaichat-border);
+  padding-top: 8px;
+  margin-top: 9px;
+}
+.zaichat-source-evidence > summary:hover,
+.zaichat-more-papers > summary:hover {
+  color: var(--zaichat-accent);
+}
+.zaichat-sources .zaichat-more-papers {
+  margin-top: 1px;
+}
+.zaichat-more-papers .zaichat-source-entry {
+  margin-top: 9px;
+}
+.zaichat-evidence-passage {
+  position: relative;
+  margin-top: 8px;
+  padding: 8px 10px;
+  line-height: 1.55;
+  border-inline-start: 3px solid var(--zaichat-border);
+  background: Canvas;
+  border-radius: 5px;
+  scroll-margin-top: 54px;
+}
+.zaichat-evidence-passage p {
+  max-height: 15.5em;
+  max-height: 10lh;
+  overflow: auto;
+  scrollbar-width: thin;
+  margin: 4px 0;
+  color: CanvasText;
+  white-space: pre-wrap;
+  font-size: var(--zaichat-font-body);
+}
+.zaichat-evidence-anchor {
+  position: absolute;
+  top: 5px;
+  left: 4px;
+  width: 1px;
+  height: 1px;
+  outline: none;
+}
+.zaichat-evidence-passage:focus-within,
+.zaichat-source-entry:focus-within {
+  border-color: var(--zaichat-accent);
+}
+.zaichat-evidence-passage[data-current="true"],
+.zaichat-evidence-passage:focus-within {
+  border-inline-start-color: var(--zaichat-accent);
+  background: color-mix(in srgb, var(--zaichat-accent) 10%, Canvas);
+}
+.zaichat-shell .zaichat-back-citation {
+  margin-top: 8px;
+  color: var(--zaichat-accent);
+}
+@container (min-width:650px) {
+  .zaichat-sources .zaichat-source-entry {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 12px;
+  }
+  .zaichat-source-entry > .zaichat-source-actions {
+    grid-row: 2;
+    grid-column: 2;
+    align-self: center;
+    margin-top: 4px;
+  }
+  .zaichat-source-entry > .zaichat-paper-meta {
+    grid-row: 2;
+    grid-column: 1;
+    align-self: center;
+  }
+  .zaichat-paper-title,
+  .zaichat-source-evidence,
+  .zaichat-back-citation {
+    grid-column: 1/-1;
+  }
+  .zaichat-back-citation {
+    justify-self: start;
+  }
+}
+@container (max-width:420px) {
+  .zaichat-sources .zaichat-source-entry {
+    padding: 10px;
+  }
+  .zaichat-paper-title {
+    gap: 5px;
+  }
+  .zaichat-follow-panel {
+    gap: 4px;
+  }
+  .zaichat-shell .zaichat-sources button {
+    padding: 4px 6px;
+  }
 }
 .zaichat-message[data-role="tool"] {
   font-size: var(--zaichat-font-body);
@@ -493,7 +656,7 @@
   padding: 12px;
   border: 1px solid var(--zaichat-border);
   border-radius: 10px;
-  background: var(--material-background, Canvas);
+  background: Canvas;
   color: CanvasText;
   box-shadow: 0 12px 36px color-mix(in srgb, CanvasText 24%, transparent);
 }
@@ -671,9 +834,306 @@
   font-size: var(--zaichat-font-body);
   background: transparent;
 }
+.zaichat-quick-backdrop {
+  align-items: flex-start;
+  padding-block-start: min(68px, 12%);
+}
+.zaichat-quick-backdrop .zaichat-quick-switch {
+  width: min(392px, 100%);
+  min-width: 0;
+  max-height: min(612px, 100%);
+  padding: 15px;
+  gap: 10px;
+  overflow: auto;
+}
+.zaichat-quick-switch .zaichat-dialog-search {
+  min-height: 34px;
+}
+/* Zotero styles placeholders independently of the surrounding document. */
+.zaichat-shell input::placeholder,
+.zaichat-shell textarea::placeholder {
+  color-scheme: inherit;
+  color: inherit !important;
+  opacity: 0.7 !important;
+}
+.zaichat-shell .zaichat-quick-profile:focus {
+  border-color: var(--zaichat-accent);
+}
+.zaichat-shell .zaichat-quick-profile:focus-visible,
+.zaichat-shell .zaichat-history-item:focus-visible {
+  outline-offset: -2px;
+}
+.zaichat-quick-switch > * {
+  flex-shrink: 0;
+}
+.zaichat-quick-switch .zaichat-quick-list {
+  overflow: auto;
+  padding-inline-end: 5px;
+  scroll-padding-block: 5px;
+  min-height: 84px;
+  flex-shrink: 1;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+}
+.zaichat-quick-group + .zaichat-quick-group {
+  margin-top: 4px;
+}
+.zaichat-shell .zaichat-quick-profile {
+  display: grid;
+  width: 100%;
+  gap: 7px;
+  height: auto;
+  max-height: none;
+  min-height: 45px;
+  white-space: normal;
+  grid-template-columns: 16px minmax(0, 1fr);
+  align-items: center;
+  text-align: start;
+  line-height: 1.45;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  padding: 7px 8px;
+}
+.zaichat-quick-profile > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.zaichat-quick-profile strong {
+  font-weight: 600;
+  min-width: 0;
+}
+.zaichat-quick-info {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px 10px;
+}
+.zaichat-quick-meta {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-inline-start: auto;
+  gap: 8px;
+  color: var(--zaichat-muted);
+  font-size: var(--zaichat-font-small);
+}
+.zaichat-quick-group .zaichat-history-group-name {
+  padding-block: 4px;
+}
+
+.zaichat-quick-check {
+  font-weight: bold;
+  color: var(--zaichat-accent);
+}
+.zaichat-quick-detail {
+  flex-basis: 100%;
+  font-size: var(--zaichat-font-small);
+  color: var(--zaichat-muted);
+}
+.zaichat-default-tag {
+  border-radius: 6px;
+  background: Canvas;
+  color: var(--zaichat-accent);
+  padding: 2px 6px;
+  font-size: var(--zaichat-font-small);
+}
+.zaichat-quick-effort {
+  border-top: 1px solid var(--zaichat-border);
+  padding-top: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+}
+.zaichat-quick-effort strong {
+  font-size: var(--zaichat-font-small);
+}
+.zaichat-quick-effort > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--zaichat-panel);
+}
+.zaichat-quick-effort button {
+  height: auto;
+  min-height: 28px;
+  background: transparent;
+  border: 0;
+  padding: 5px 10px;
+}
+.zaichat-quick-footer {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.zaichat-shell .zaichat-quick-footer button {
+  height: auto;
+  max-height: none;
+  min-height: 34px;
+  white-space: normal;
+  flex: 1 1 0;
+  line-height: 1.4;
+  font-size: var(--zaichat-font-small);
+  padding: 7px 8px;
+}
+.zaichat-shell .zaichat-quick-effort [aria-pressed="true"],
+.zaichat-shell .zaichat-quick-profile[aria-current="true"],
+.zaichat-shell .zaichat-start-tasks [aria-pressed="true"],
+.zaichat-shell .zaichat-header .zaichat-icon-button[aria-expanded="true"] {
+  background: var(--zaichat-tint);
+  color: var(--zaichat-accent);
+}
+.zaichat-header .zaichat-icon-button,
+.zaichat-dialog-header button,
+.zaichat-answer-actions > button,
+.zaichat-message-actions > button {
+  border-color: transparent;
+  background: transparent;
+}
+.zaichat-header .zaichat-icon-button {
+  height: 32px;
+  padding: 5px;
+}
+.zaichat-header .zaichat-icon-button svg {
+  width: 17px;
+  height: 17px;
+  display: block;
+}
+.zaichat-shell .zaichat-heading > button {
+  align-self: flex-start;
+}
+.zaichat-empty-state {
+  width: min(360px, 100%);
+  gap: 12px;
+  justify-content: safe center;
+}
+.zaichat-empty-state strong {
+  font-size: 1.28em;
+  color: CanvasText;
+}
+.zaichat-start-tasks {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  width: 100%;
+  gap: 8px;
+}
+.zaichat-start-tasks button {
+  min-height: 42px;
+  background: var(--zaichat-panel);
+  color: CanvasText;
+  border-radius: 11px;
+}
+.zaichat-main {
+  container: chatpane / inline-size;
+  flex: 1 1 0%;
+}
+.zaichat-answer-body {
+  min-width: 0;
+}
+.zaichat-compose-surface .zaichat-composer {
+  background: Canvas;
+  box-shadow: 0 2px 7px #00000008;
+}
+.zaichat-compose-surface .zaichat-composer:focus-within {
+  box-shadow: 0 0 0 2px var(--zaichat-tint);
+}
+.zaichat-messages {
+  scrollbar-gutter: stable;
+}
+.zaichat-message[data-role="user"] .zaichat-message-bubble {
+  background: var(--zaichat-panel);
+}
+.zaichat-message[data-role="assistant"] .zaichat-message-label {
+  color: var(--zaichat-accent);
+}
+.zaichat-message[data-role="user"] .zaichat-message-actions {
+  justify-content: flex-end;
+}
+.zaichat-message-actions button,
+.zaichat-shell .zaichat-answer-actions > button {
+  font-size: var(--zaichat-font-small);
+  color: var(--zaichat-muted);
+}
+.zaichat-answer-actions > button:hover,
+.zaichat-message-actions > button:hover {
+  color: CanvasText;
+}
+@container chatpane (min-width:760px) {
+  .zaichat-main .zaichat-messages {
+    padding-inline: max(24px, calc((100% - 830px) / 2));
+  }
+  .zaichat-main .zaichat-messages > .zaichat-message {
+    max-width: none;
+  }
+  .zaichat-main .zaichat-messages > .zaichat-message[data-role="user"] {
+    width: fit-content;
+    max-width: 82%;
+  }
+  .zaichat-compose-surface {
+    padding-inline: max(24px, calc((100% - 820px) / 2));
+  }
+}
+@container chatpane (min-width:1000px) {
+  .zaichat-main .zaichat-messages {
+    padding-inline: max(24px, calc((100% - 1300px) / 2));
+  }
+  .zaichat-messages > .zaichat-message[data-role="assistant"][data-papers="true"] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) clamp(322px, 34%, 426px);
+    align-items: start;
+    gap: 24px;
+  }
+  .zaichat-message[data-papers="true"] > .zaichat-sources {
+    margin-top: 0;
+    border-inline-start: 1px solid var(--zaichat-border);
+    padding-inline-start: 16px;
+  }
+  .zaichat-main .zaichat-message[data-papers="false"] .zaichat-answer-body {
+    max-width: 810px;
+    margin-inline: auto;
+  }
+  .zaichat-main .zaichat-sources .zaichat-source-entry {
+    display: block;
+    padding: 11px;
+  }
+  .zaichat-main .zaichat-source-entry > .zaichat-source-actions {
+    margin-top: 8px;
+  }
+  .zaichat-main .zaichat-compose-surface {
+    padding-inline: max(24px, calc((100% - 1080px) / 2));
+  }
+}
+@container (max-width: 420px) {
+  .zaichat-quick-backdrop {
+    padding: 8px;
+    padding-top: 50px;
+  }
+  .zaichat-quick-backdrop .zaichat-quick-switch {
+    padding: 12px;
+    gap: 8px;
+  }
+  .zaichat-shell .zaichat-quick-footer button {
+    padding: 5px 6px;
+  }
+  .zaichat-shell .zaichat-quick-footer button:last-child {
+    flex-grow: 1.5;
+  }
+  .zaichat-quick-effort button {
+    padding: 5px 8px;
+  }
+  .zaichat-start-tasks button {
+    font-size: var(--zaichat-font-small);
+  }
+}
+
 .zaichat-header {
-  padding: 12px;
-  gap: 9px;
+  padding: 7px 10px;
+  gap: 6px;
 }
 .zaichat-composer {
   padding: 12px;
@@ -716,6 +1176,10 @@
   display: flex;
   gap: 8px;
   margin: 5px 0;
+}
+.zaichat-text-list > span:first-child {
+  flex: none;
+  white-space: nowrap;
 }
 .zaichat-text-list > span:last-child {
   min-width: 0;
@@ -782,9 +1246,19 @@
 @media (prefers-color-scheme: dark) {
   .zaichat-shell {
     --zaichat-accent: #78bed6;
+    --zaichat-danger: #ff9991;
   }
   .zaichat-shell .zaichat-primary-button {
     color: #102a35;
+  }
+}
+@supports (color: light-dark(black, white)) {
+  .zaichat-shell {
+    --zaichat-accent: light-dark(#206e89, #86cee7);
+    --zaichat-danger: light-dark(#b42318, #ff9991);
+  }
+  .zaichat-shell .zaichat-primary-button {
+    color: light-dark(white, #102a35);
   }
 }
 .zaichat-error {
@@ -824,6 +1298,10 @@
   margin-top: 8px;
 }
 .zaichat-shell .zaichat-citation-button {
+  background: color-mix(in srgb, var(--zaichat-accent) 9%, Canvas);
+  border: 1px solid transparent;
+  font-weight: 600;
+  vertical-align: baseline;
   padding: 0 5px;
   min-height: 1.4em;
   font-size: var(--zaichat-font-small);
@@ -1008,6 +1486,8 @@
 }
 .zaichat-select-menu button[role="option"] {
   display: flex;
+  height: auto;
+  max-height: none;
   width: 100%;
   min-height: 36px;
   gap: 10px;
@@ -1060,47 +1540,157 @@
   padding: 9px 10px;
   border-radius: 8px;
 }
-.zaichat-history-dialog {
-  width: min(560px, 100%);
+.zaichat-history-host {
+  position: absolute;
+  inset: 0;
+  z-index: 18;
+  background: color-mix(in srgb, CanvasText 13%, transparent);
 }
-.zaichat-history-dialog .zaichat-dialog-list {
+
+.zaichat-history-dialog {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  width: min(342px, 94%);
+  height: 100%;
+  padding: 14px 12px;
+  gap: 12px;
+  min-width: 0;
+  background: var(--zaichat-panel);
+  border-inline-end: 1px solid var(--zaichat-border);
+  box-shadow: 6px 0 22px #0001;
+}
+@container (min-width:760px) {
+  .zaichat-history-host {
+    position: static;
+    z-index: auto;
+    flex: 0 0 clamp(234px, 26%, 304px);
+    min-height: 0;
+  }
+  .zaichat-history-dialog {
+    width: 100%;
+    box-shadow: none;
+  }
+}
+.zaichat-history-search {
+  position: relative;
+  display: flex;
+}
+.zaichat-history-search input {
+  padding-inline-end: 32px;
+  min-height: 37px;
+}
+.zaichat-shell .zaichat-history-search button {
+  position: absolute;
+  right: 3px;
+  top: 3px;
+  padding: 4px 8px;
+  background: transparent;
+  border: 0;
+}
+.zaichat-history-dialog .zaichat-dialog-list {
+  flex: 1;
+  min-height: 0;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+}
+.zaichat-history-group + .zaichat-history-group {
+  margin-top: 12px;
+}
+.zaichat-history-group-name {
+  font-size: var(--zaichat-font-small);
+  color: var(--zaichat-muted);
+  font-weight: 600;
+  padding: 6px 8px;
 }
 .zaichat-history-row {
-  gap: 10px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 28px;
   align-items: center;
+  margin-block: 4px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+}
+.zaichat-history-row:hover {
+  background: color-mix(in srgb, CanvasText 4%, transparent);
+}
+.zaichat-history-row[data-current="true"] {
+  background: var(--zaichat-tint);
+  border-color: color-mix(in srgb, var(--zaichat-accent) 20%, transparent);
 }
 .zaichat-shell .zaichat-history-item {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 7px;
-  padding: 12px;
-  min-height: 70px;
-  border: 0;
-  white-space: normal;
-  line-height: 1.5;
+  justify-content: center;
   text-align: start;
+  white-space: normal;
+  overflow: hidden;
+  height: auto;
+  max-height: none;
+  min-height: 68px;
+  line-height: 1.48;
+  padding: 10px 6px 10px 10px;
+  gap: 6px;
+  border: 0;
+  background: transparent;
 }
-.zaichat-history-title {
+.zaichat-shell .zaichat-history-more {
+  justify-self: center;
+  padding: 0;
+  width: 26px;
+  height: 28px;
+  font-size: 17px;
+  border-color: transparent;
+  background: transparent;
+}
+.zaichat-history-title,
+.zaichat-history-preview {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   overflow: hidden;
   overflow-wrap: anywhere;
 }
-.zaichat-history-item time {
+.zaichat-history-row[data-current="true"] .zaichat-history-title {
+  font-weight: 600;
+}
+.zaichat-history-preview,
+.zaichat-history-item time,
+.zaichat-history-empty {
   color: var(--zaichat-muted);
   font-size: var(--zaichat-font-small);
 }
-.zaichat-history-delete {
-  opacity: 0.65;
+.zaichat-history-options:not([hidden]),
+.zaichat-history-edit {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  grid-column: 1/-1;
+  padding: 5px 6px 9px;
 }
-.zaichat-history-delete:hover,
-.zaichat-history-delete:focus-visible {
-  opacity: 1;
+.zaichat-history-options[hidden] {
+  display: none;
+}
+.zaichat-shell .zaichat-history-options button,
+.zaichat-history-edit button {
+  padding: 4px 6px;
+  font-size: var(--zaichat-font-small);
+}
+.zaichat-shell .zaichat-history-delete {
+  color: var(--zaichat-danger);
+}
+.zaichat-history-edit input {
+  width: 100%;
+  min-width: 0;
+  color: CanvasText;
+  background: Canvas;
+  border: 1px solid var(--zaichat-border);
+  border-radius: 7px;
+  padding: 6px;
+}
+.zaichat-history-export {
+  flex-shrink: 0;
 }
 .zaichat-dialog-search {
   display: block;
@@ -1124,9 +1714,18 @@
   color: inherit;
 }
 .zaichat-heading {
-  gap: 5px;
+  gap: 1px;
+}
+.zaichat-heading > button > span:first-child {
+  min-width: 0;
+}
+.zaichat-heading > button > span:nth-child(2) {
+  flex-shrink: 0;
 }
 .zaichat-heading > button {
+  display: flex;
+  gap: 4px;
+  padding: 2px 0;
   justify-content: flex-start;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1141,7 +1740,8 @@
   margin-bottom: 30px;
 }
 .zaichat-compose-surface {
-  padding: 10px 14px 14px;
+  padding: 6px 10px 10px;
+  overflow-y: auto;
 }
 .zaichat-composer-actions {
   gap: 8px;
@@ -1165,14 +1765,109 @@
 .zaichat-task-bar {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
-  min-width: 0;
-  margin: 6px 0;
+  align-items: center;
+  gap: 4px;
 }
-.zaichat-task-bar > * {
-  flex: 1 1 130px;
+.zaichat-task-bar > .zaichat-select-trigger,
+.zaichat-task-choice {
+  flex: 1 1 0;
+  max-width: 215px;
   min-width: 0;
-  max-width: 100%;
+}
+.zaichat-task-choice {
+  display: flex;
+  align-items: center;
+  border-radius: 8px;
+}
+.zaichat-shell .zaichat-task-bar button {
+  background: transparent;
+  border-color: transparent;
+  min-height: 28px;
+  gap: 4px;
+  font-size: var(--zaichat-font-small);
+  padding: 4px 6px;
+}
+.zaichat-task-choice[data-active="true"],
+.zaichat-task-badge {
+  background: color-mix(in srgb, var(--zaichat-accent) 12%, Canvas);
+  color: var(--zaichat-accent);
+}
+.zaichat-task-badge {
+  padding: 2px 6px;
+  border-radius: 6px;
+}
+.zaichat-task-choice button:last-child:not(:first-child) {
+  flex: none;
+}
+.zaichat-task-bar .zaichat-token-usage {
+  margin-inline-start: auto;
+  padding: 0;
+  min-width: 0;
+}
+.zaichat-task-bar .zaichat-token-usage summary {
+  list-style: none;
+  font-size: 17px;
+  padding: 2px 6px;
+  line-height: 1.4;
+}
+.zaichat-token-usage[open] > div {
+  padding: 4px 6px;
+}
+.zaichat-composer-actions .zaichat-context-button {
+  margin-inline-end: auto;
+  white-space: nowrap;
+}
+.zaichat-composer-actions button {
+  white-space: nowrap;
+}
+.zaichat-compose-surface .zaichat-composer-actions {
+  gap: 5px;
+  flex-wrap: nowrap;
+}
+.zaichat-compose-surface .zaichat-composer-actions .zaichat-select-trigger {
+  flex: 0 1 auto;
+  min-height: 30px;
+  padding: 4px 6px;
+}
+.zaichat-compose-surface .zaichat-composer-actions button:not(.zaichat-select-trigger) {
+  flex-shrink: 0;
+  min-width: 30px;
+  padding: 5px 8px;
+}
+.zaichat-status[data-warning="true"] .zaichat-status-dot {
+  background: #b76d17;
+}
+.zaichat-search-stats label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.zaichat-search-stats > div {
+  margin-block: 6px;
+}
+.zaichat-search-stats summary:hover {
+  color: var(--zaichat-accent);
+}
+@container (max-width: 420px) {
+  .zaichat-header {
+    gap: 4px;
+    padding: 6px 8px;
+  }
+  .zaichat-brand-icon {
+    display: none;
+  }
+  .zaichat-messages {
+    padding: 14px 10px;
+  }
+  .zaichat-message {
+    margin-bottom: 20px;
+  }
+  .zaichat-compose-surface {
+    padding: 4px 7px 7px;
+  }
+  .zaichat-composer-actions button {
+    font-size: var(--zaichat-font-small);
+  }
 }
 .zaichat-answer-actions {
   display: flex;

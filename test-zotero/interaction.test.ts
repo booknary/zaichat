@@ -89,14 +89,15 @@ describe("Interactive Agent workbench", function () {
       evidenceBudgetChars: 60000,
     };
     const wait = () => Zotero.Promise.delay(50);
-    try {
+    const render = (language: "zh-CN" | "en-US") =>
       root.render(
         React.createElement(
           MenuLocaleContext.Provider,
-          { value: "en-US" },
+          { value: language },
           React.createElement(ChatApp, {
             manager: manager as any,
             window: win,
+            onToggleDisplay: () => undefined,
             getProfile: () => profile,
             getSettings: () => ({
               systemPrompt: "Synthetic",
@@ -110,6 +111,8 @@ describe("Interactive Agent workbench", function () {
           }),
         ),
       );
+    try {
+      render("en-US");
       for (
         let attempt = 0;
         attempt < 100 && !probe.querySelector("textarea");
@@ -127,6 +130,69 @@ describe("Interactive Agent workbench", function () {
         textarea.dispatchEvent(new win.Event("input", { bubbles: true }));
         await wait();
       };
+      for (const width of [320, 380, 480, 820]) {
+        probe.style.width = width + "px";
+        await wait();
+        const actions = probe.querySelector(".zaichat-composer-actions")!;
+        const composer = probe.querySelector(".zaichat-compose-surface")!;
+        if (
+          actions.scrollWidth > actions.clientWidth + 2 ||
+          composer.scrollHeight > composer.clientHeight + 2 ||
+          composer.getBoundingClientRect().height > 220
+        )
+          throw Error("Running controls clipped at " + width + "px");
+        await captureUI(probe, "beta55-running-" + width);
+      }
+      const initial = snapshot;
+      profile.model = "synthetic-very-long-model-1234567890";
+      snapshot = {
+        ...snapshot,
+        active: {
+          ...snapshot.active!,
+          title: "很长的合成会话标题用于验证不同窗口下的标题和模型布局",
+          messages: [
+            {
+              id: "zh",
+              role: "user",
+              displayText: "查找指定研究主题的文献",
+              quickTask: "find",
+              createdAt: "x",
+            },
+          ],
+        },
+      };
+      render("zh-CN");
+      await wait();
+      for (const width of [320, 380, 480, 820]) {
+        probe.style.width = width + "px";
+        await wait();
+        for (const selector of [
+          ".zaichat-header",
+          ".zaichat-composer-actions",
+          ".zaichat-compose-surface",
+          ".zaichat-task-bar",
+        ]) {
+          const row = probe.querySelector(selector)!;
+          if (
+            row.scrollWidth > row.clientWidth + 2 ||
+            row.scrollHeight > row.clientHeight + 2
+          )
+            throw Error("Chinese layout overflow at " + width + " " + selector);
+        }
+        const arrow = probe.querySelector(".zaichat-heading button span:last-child")!;
+        if (
+          arrow.textContent !== "▾" ||
+          arrow.getBoundingClientRect().right >
+            arrow.parentElement!.getBoundingClientRect().right + 1
+        )
+          throw Error("Model arrow hidden at " + width);
+        await captureUI(probe, "beta55-zh-" + width);
+      }
+      profile.model = "synthetic";
+      snapshot = initial;
+      render("en-US");
+      probe.style.width = "380px";
+      await wait();
       const followUp = probe.querySelector(
         '[aria-label="Follow-up behavior"]',
       ) as HTMLButtonElement;
@@ -214,7 +280,7 @@ describe("Interactive Agent workbench", function () {
         textarea.value !== "Unsent clarification draft"
       )
         throw new Error("Choice reply or draft preservation failed");
-      for (const width of [320, 800]) {
+      for (const width of [320, 380, 480, 800, 820]) {
         probe.style.width = `${width}px`;
         probe.style.height = "450px";
         await wait();

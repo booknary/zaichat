@@ -1,3 +1,4 @@
+import { identifierMatch } from "./identifier";
 import { compactContextRefs } from "../core/contextManager";
 import { scopeAllowsRef } from "../host/searchScope";
 import {
@@ -55,6 +56,7 @@ import { answerRecovery, candidateOnlyAnswer } from "./answerRecovery";
 export interface ToolExecutionContext {
   conversationID: string;
   userQuery?: string;
+  identifier?: string;
   previousItems?: ZoteroObjectRef[];
   context: ContextEnvelope;
   maxAttachments: number;
@@ -475,7 +477,7 @@ export class ToolRegistry {
       ),
       definition(
         "finish_answer",
-        "Finish using current source IDs (max 40). Cite inline as [sourceID]. Metadata supports bibliographic identification. Method/PDF workflow answers require evidenceFacts: verbatim current quotes and atomic facts per paper; references support mentions only. Association is not proved causality. Qualify negative findings beside each claim. After rejection, omit answer and use repair.answerPatches for exact unique draft spans and/or corrected evidenceFacts; the run-local draft is retained and all checks run again. Keep sourceIDs and evidenceInsufficient. Read only missing evidence when recovery.requiredActions requests it. candidateOnly=true returns a program-generated unverified candidate list instead of the supplied answer; use it when verification cannot be completed.",
+        "Finish using current source IDs (max 40). Cite inline as [sourceID]. Metadata supports bibliographic identification. Method/PDF workflow answers require evidenceFacts: verbatim current quotes and atomic facts per paper; references support mentions only. Association is not proved causality. Qualify negative findings beside each claim. On the first submission include a nonempty answer even when sending evidenceFacts. Only after rejection, omit answer and use repair.answerPatches for exact unique draft spans and/or corrected evidenceFacts; the run-local draft is retained and all checks run again. Keep sourceIDs and evidenceInsufficient. Read only missing evidence when recovery.requiredActions requests it. candidateOnly=true returns a program-generated unverified candidate list instead of the supplied answer; use it when verification cannot be completed.",
         {
           type: "object",
           properties: {
@@ -1367,6 +1369,13 @@ export class ToolRegistry {
                 unreadAttachments: allAttachments.slice(attachments.length),
                 attachmentLimitReached: attachments.length < allAttachments.length,
                 terms,
+                ...(context.identifier
+                  ? {
+                      identifierInDeliveredPassages: budgeted.content.items.map(
+                        (snippet) => identifierMatch(context.identifier!, snippet.text),
+                      ),
+                    }
+                  : {}),
                 coverage: this.deliveryCoverage(budgeted.content.items),
                 reviewCheckpoint: this.readCheckpoint(context.userQuery || ""),
               },
@@ -1590,10 +1599,29 @@ export class ToolRegistry {
               ),
             };
           }
+          if (
+            !this.answerDraft &&
+            input.repair === undefined &&
+            (typeof input.answer !== "string" || !input.answer.trim())
+          ) {
+            return result(
+              call,
+              false,
+              {
+                error: "First answer requires nonempty text",
+                draftRetained: false,
+                recovery: {
+                  kind: "repair-parameters",
+                  requiredActions: [],
+                  instruction:
+                    "Submit a full nonempty answer with current sourceIDs and any required evidenceFacts. No draft was saved. Do not use repair. Use candidateOnly=true with current candidates only if evidence is insufficient.",
+                },
+              },
+              "First answer requires nonempty text",
+            );
+          }
           const args =
-            input.repair !== undefined ||
-            (input.answer === undefined &&
-              (Array.isArray(input.evidenceFacts) || Boolean(this.answerDraft)))
+            input.repair !== undefined || input.answer === undefined
               ? repairAnswerDraft(this.answerDraft, input)
               : { ...input };
           if (typeof args.answer !== "string" || !args.answer.trim())

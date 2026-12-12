@@ -13,6 +13,7 @@ export function SelectMenu({
   disabled,
   searchable = false,
   searchLabel = label,
+  tooltip,
 }: {
   label: string;
   value: string;
@@ -21,6 +22,7 @@ export function SelectMenu({
   disabled?: boolean;
   searchable?: boolean;
   searchLabel?: string;
+  tooltip?: string;
 }) {
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
@@ -28,7 +30,9 @@ export function SelectMenu({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(value);
-  const [position, setPosition] = useState<React.CSSProperties>({});
+  const [position, setPosition] = useState<React.CSSProperties>({
+    position: "absolute",
+  });
   const filtered = options.filter((option) =>
     option.label.toLocaleLowerCase().includes(query.toLocaleLowerCase()),
   );
@@ -48,7 +52,8 @@ export function SelectMenu({
     const doc = button.ownerDocument!;
     const win = doc.defaultView!;
     const place = () => {
-      const bounds = button.closest(".zaichat-shell")!.getBoundingClientRect();
+      const shell = button.closest(".zaichat-shell")!;
+      const bounds = shell.getBoundingClientRect();
       const rect = button.getBoundingClientRect();
       const width = Math.min(Math.max(rect.width, 230), bounds.width - 16);
       const below = bounds.bottom - rect.bottom - 8;
@@ -56,12 +61,18 @@ export function SelectMenu({
       const down = below >= Math.min(240, above);
       const height = Math.max(50, Math.min(320, down ? below : above));
       setPosition({
-        position: "fixed",
+        position: "absolute",
         width,
         maxHeight: height,
-        left: Math.max(bounds.left + 8, Math.min(rect.left, bounds.right - width - 8)),
-        top: down ? rect.bottom + 4 : undefined,
-        bottom: down ? undefined : win.innerHeight - rect.top + 4,
+        left: Math.max(
+          8,
+          Math.min(
+            rect.left - bounds.left - shell.clientLeft,
+            shell.clientWidth - width - 8,
+          ),
+        ),
+        top: down ? rect.bottom - bounds.top + 4 : undefined,
+        bottom: down ? undefined : bounds.bottom - rect.top + 4,
       });
     };
     const outside = (event: Event) => {
@@ -74,6 +85,9 @@ export function SelectMenu({
     place();
     doc.addEventListener("pointerdown", outside, true);
     doc.addEventListener("focusin", outside, true);
+    const observer = new win.ResizeObserver(place);
+    observer.observe(button);
+    observer.observe(button.closest(".zaichat-shell")!);
     win.addEventListener("resize", place);
     doc.addEventListener("scroll", place, true);
     (
@@ -84,6 +98,7 @@ export function SelectMenu({
     return () => {
       doc.removeEventListener("pointerdown", outside, true);
       doc.removeEventListener("focusin", outside, true);
+      observer.disconnect();
       win.removeEventListener("resize", place);
       doc.removeEventListener("scroll", place, true);
     };
@@ -144,7 +159,7 @@ export function SelectMenu({
         aria-expanded={open}
         aria-controls={open ? id : undefined}
         disabled={disabled}
-        title={selected?.label || value}
+        title={tooltip || selected?.label || value}
         onClick={() => {
           setQuery("");
           setActive(value);

@@ -142,7 +142,12 @@ export interface StoredMessage {
 
 export interface AgentRun {
   partialEvidence?: boolean;
-  candidateCoverage?: { previewed: number; total: number; turnUnique: number };
+  candidateCoverage?: {
+    previewed: number;
+    total: number;
+    turnUnique: number;
+    unavailable?: number;
+  };
   id: string;
   conversationID: string;
   status: AgentRunStatus;
@@ -157,6 +162,7 @@ export interface AgentRun {
 }
 
 export interface ChatConversation {
+  branchOf?: { conversationID: string; messageID: string };
   searchScope?: SearchScope;
   schemaVersion: 1;
   id: string;
@@ -202,6 +208,7 @@ export interface ModelProfile {
   provider?: "auto" | "custom" | "deepseek" | "bailian" | "ark" | "openai";
   apiStyle?: "auto" | "chat-completions" | "responses";
   apiKey: string;
+  apiKeyOrigin?: string;
   model: string;
   protocol: "auto" | "native-tools" | "json-actions";
   streaming: boolean;

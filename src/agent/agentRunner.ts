@@ -62,6 +62,7 @@ export interface AgentRunResult {
 }
 
 export class AgentRunner {
+  private readonly pendingProtocolResets = new Set<string>();
   private controller?: AbortController;
   private interaction?: RunInteraction;
 
@@ -69,6 +70,23 @@ export class AgentRunner {
     private readonly provider: OpenAICompatibleProvider,
     private readonly tools: ToolRegistry,
   ) {}
+
+  getCachedProtocol(profile: ModelProfile) {
+    if (this.pendingProtocolResets.has(profile.id)) return undefined;
+    return this.provider.getCachedProtocol?.(profile);
+  }
+
+  clearCapability(profileID: string) {
+    // Keep the wire format stable until this turn's tool results have been sent.
+    if (this.controller) this.pendingProtocolResets.add(profileID);
+    else this.provider.clearCapability?.(profileID);
+  }
+
+  private finishTurn() {
+    this.controller = undefined;
+    for (const id of this.pendingProtocolResets) this.provider.clearCapability?.(id);
+    this.pendingProtocolResets.clear();
+  }
 
   cancel(): void {
     this.controller?.abort("cancelled");
@@ -122,7 +140,7 @@ export class AgentRunner {
     const retrospective = missedSearchReport(messages, latestUserText(messages));
     if (retrospective) {
       this.interaction = undefined;
-      this.controller = undefined;
+      this.finishTurn();
       run.status = "completed";
       run.finishedAt = nowISO();
       callbacks.onRun({ ...run });
@@ -1185,7 +1203,7 @@ export class AgentRunner {
     } finally {
       callbacks.onQuestion?.(undefined);
       this.interaction = undefined;
-      this.controller = undefined;
+      this.finishTurn();
     }
   }
 }

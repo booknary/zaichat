@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { SourceReference, StoredMessage } from "../core/types";
 import { citationIndex, paperKey } from "../core/citations";
 import { evidenceGroups } from "./sourceGroups";
@@ -35,6 +35,48 @@ type Navigation = {
   onOpen: (source: SourceReference) => void;
 };
 
+function Excerpt({ text, reading }: { text: string; reading: boolean }) {
+  const paragraph = useRef<HTMLParagraphElement>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [clipped, setClipped] = useState(false);
+  const t = useMenuText();
+  useEffect(() => {
+    const node = paragraph.current;
+    const win = node?.ownerDocument?.defaultView;
+    if (!reading || expanded || !node || !win) return;
+    const measure = () => {
+      if (node.clientHeight) setClipped(node.scrollHeight > node.clientHeight + 2);
+    };
+    measure();
+    const observer = new win.ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [text, reading, expanded]);
+  return (
+    <>
+      <p tabIndex={0} ref={paragraph} data-expanded={expanded}>
+        {text}
+      </p>
+      {(clipped || expanded) && (
+        <button
+          className="zaichat-excerpt-toggle"
+          aria-expanded={expanded}
+          onClick={() => {
+            setExpanded(!expanded);
+            const node = paragraph.current;
+            if (!node) return;
+            node.scrollTop = 0;
+            node.focus({ preventScroll: true });
+            node.scrollIntoView({ block: "start" });
+          }}
+        >
+          {t(expanded ? "Collapse excerpt" : "Expand excerpt")}
+        </button>
+      )}
+    </>
+  );
+}
+
 export function SourceCard({
   source,
   sources = [source],
@@ -47,6 +89,8 @@ export function SourceCard({
   disabled,
   onReturn,
   activeSource,
+  hidden,
+  outsideFilter,
 }: Navigation & {
   source: SourceReference;
   sources?: SourceReference[];
@@ -57,8 +101,11 @@ export function SourceCard({
   disabled?: boolean;
   onReturn?: () => void;
   activeSource?: string;
+  hidden?: boolean;
+  outsideFilter?: boolean;
 }) {
   const t = useMenuText();
+  const [reading, setReading] = useState(false);
   const { libraryID, itemKey } = source.item;
   const meta = useMemo(
     () => bibliographicLine(libraryID, itemKey),
@@ -88,7 +135,11 @@ export function SourceCard({
       />
     ));
   return (
-    <article className="zaichat-source-entry" data-selected={!!selected}>
+    <article
+      className="zaichat-source-entry"
+      data-selected={!!selected}
+      hidden={hidden}
+    >
       {anchors(sources.filter((s) => !s.snippet?.trim()).map((s) => s.sourceID))}
       <div className="zaichat-paper-title">
         <span className="zaichat-paper-number">[{number}]</span>
@@ -103,6 +154,11 @@ export function SourceCard({
           />
         )}
       </div>
+      {outsideFilter && (
+        <small className="zaichat-cited-exception">
+          {t("Outside the filter · cited in the answer")}
+        </small>
+      )}
       {meta && <div className="zaichat-paper-meta">{meta}</div>}
       <div className="zaichat-source-actions">
         <span
@@ -123,7 +179,10 @@ export function SourceCard({
         <button onClick={() => onOpen(openSource)}>{t("打开")}</button>
       </div>
       {(evidence.length > 0 || evidenceCoverage(source, t)) && (
-        <details className="zaichat-source-evidence">
+        <details
+          className="zaichat-source-evidence"
+          onToggle={(event) => setReading(event.currentTarget.open)}
+        >
           <summary>
             {t("Evidence and reading coverage")} ·{" "}
             {t("{count} passages", { count: evidence.length })}
@@ -165,7 +224,10 @@ export function SourceCard({
                         " · " +
                           t("Cache characters {start}–{end}", entry.source.position)}
                     </small>
-                    <p tabIndex={0}>{entry.source.snippet}</p>
+                    <Excerpt
+                      text={entry.source.snippet || ""}
+                      reading={reading && !hidden}
+                    />
                   </div>
                 ))}
                 {[
@@ -214,8 +276,40 @@ export function PaperCards({
     [message.displayText, message.sourceRefs],
   );
   const [checked, setChecked] = useState<string[]>([]);
+  const [query, setQuery] = useState("");
+  const [selectedOnly, setSelectedOnly] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const search = useRef<HTMLInputElement>(null);
   const selected = groups.filter((group) => checked.includes(paperKey(group[0])));
   const count = selected.length;
+  const filterable = groups.length >= 5;
+  const term = filterable ? query.trim().toLocaleLowerCase() : "";
+  const filtering = Boolean(term || (filterable && selectedOnly));
+  const matches = groups.map(([paper], index) => {
+    if (!filtering) return true;
+    if (selectedOnly && !checked.includes(paperKey(paper))) return false;
+    const title = paper.item.title || paper.label;
+    return (
+      !term ||
+      term === String(index + 1) ||
+      term === `[${index + 1}]` ||
+      title.toLocaleLowerCase().includes(term)
+    );
+  });
+  const matchCount = matches.filter(Boolean).length;
+  // Keep the original card and its passage anchors mounted. A citation can
+  // temporarily reveal a filtered card without changing the user's selection.
+  const active = activeSource
+    ? groups.findIndex((group) => group.some((s) => s.sourceID === activeSource))
+    : -1;
+  const hiddenCount = groups.filter(
+    ([paper], index) =>
+      !matches[index] && index !== active && checked.includes(paperKey(paper)),
+  ).length;
+  const clearSelection = () => {
+    setChecked([]);
+    setSelectedOnly(false);
+  };
   const follow = (compare: boolean) => {
     if (
       onFollow(
@@ -223,7 +317,7 @@ export function PaperCards({
         compare,
       )
     )
-      setChecked([]);
+      clearSelection();
   };
   const cards = groups.map((group, i) => {
     const key = paperKey(group[0]);
@@ -239,12 +333,15 @@ export function PaperCards({
         disabled={disabled}
         selected={checked.includes(key)}
         activeSource={activeSource}
-        onReturn={group.some((s) => s.sourceID === activeSource) ? onReturn : undefined}
-        onCheck={(value) =>
+        onReturn={i === active ? onReturn : undefined}
+        hidden={!matches[i] && i !== active}
+        outsideFilter={!matches[i] && i === active}
+        onCheck={(value) => {
+          if (!value && count === 1) setSelectedOnly(false);
           setChecked((prev) =>
             value ? [...prev, key] : prev.filter((id) => id !== key),
-          )
-        }
+          );
+        }}
       />
     );
   });
@@ -259,15 +356,78 @@ export function PaperCards({
           })}
         </span>
         <button
-          disabled={disabled}
-          onClick={() => setChecked(count ? [] : groups.map((g) => paperKey(g[0])))}
+          disabled={disabled || (!count && !matchCount)}
+          onClick={() =>
+            count
+              ? clearSelection()
+              : setChecked(
+                  groups.flatMap(([paper], index) =>
+                    matches[index] ? [paperKey(paper)] : [],
+                  ),
+                )
+          }
         >
-          {t(count ? "Clear" : "Select all")}
+          {t(count ? "Clear" : filtering ? "Select matches" : "Select all")}
         </button>
       </div>
+      {filterable && (
+        <div className="zaichat-paper-filter">
+          <div>
+            <input
+              type="text"
+              role="searchbox"
+              ref={search}
+              placeholder={t("Filter by title or number")}
+              aria-label={t("Filter by title or number")}
+              value={query}
+              onChange={(event) => setQuery(event.currentTarget.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape" && !event.nativeEvent.isComposing && query) {
+                  event.stopPropagation();
+                  setQuery("");
+                }
+              }}
+            />
+            {query && (
+              <button
+                aria-label={t("Clear search")}
+                onClick={() => {
+                  setQuery("");
+                  search.current?.focus();
+                }}
+              >
+                ×
+              </button>
+            )}
+          </div>
+          {count > 0 && (
+            <label>
+              <input
+                type="checkbox"
+                checked={selectedOnly}
+                onChange={(event) => setSelectedOnly(event.currentTarget.checked)}
+              />
+              {t("Selected only")}
+            </label>
+          )}
+          {filtering && (
+            <span role="status">
+              {matchCount
+                ? `${matchCount} / ${groups.length}`
+                : t("No matching papers")}
+            </span>
+          )}
+        </div>
+      )}
       {count > 0 && (
-        <div className="zaichat-follow-panel" data-sticky={cards.length > 3}>
-          <span>{t("Set scope to {count} papers", { count })}</span>
+        <div
+          className="zaichat-follow-panel"
+          data-sticky={matchCount > 3 && !activeSource}
+        >
+          <span>
+            {t("{count} selected", { count })}
+            {hiddenCount > 0 && " · " + t("{count} hidden", { count: hiddenCount })}
+          </span>
           <button
             disabled={disabled}
             className="zaichat-primary-button"
@@ -284,8 +444,17 @@ export function PaperCards({
       )}
       {cards.slice(0, 3)}
       {cards.length > 3 && (
-        <details className="zaichat-more-papers">
-          <summary>{t("{count} more papers", { count: cards.length - 3 })}</summary>
+        <details
+          className="zaichat-more-papers"
+          hidden={filtering && active < 3 && !matches.slice(3).some(Boolean)}
+          open={filtering || expanded}
+          onToggle={(event) => {
+            if (!filtering) setExpanded(event.currentTarget.open);
+          }}
+        >
+          <summary hidden={filtering}>
+            {t("{count} more papers", { count: cards.length - 3 })}
+          </summary>
           {cards.slice(3)}
         </details>
       )}

@@ -50,6 +50,153 @@ const source = (item = ref) => ({
   label: "Synthetic adaptive trait study",
 });
 
+it("recommends one local identification page and still requires expansion for no-match", async () => {
+  const refs = Array.from({ length: 50 }, (_, i) => ({
+    libraryID: 1,
+    itemKey: "PAGE" + i,
+  }));
+  const searchLibrary = vi.fn(async (_query, _user, options) => ({
+    items: refs.map((r) => candidate(r)),
+    sources: refs.map((r) => source(r)),
+    discovery: { fulltextDeferred: Boolean(options?.deferFulltext) },
+  }));
+  const registry = new ToolRegistry({ searchLibrary } as any);
+  const ctx: any = context();
+  const read = (name: string, args: object = {}) =>
+    registry.execute({ id: name, name, arguments: args }, ctx);
+  const first = await read("plan_search", plan);
+  expect((first.content as any).nextPageInstruction).toContain("next_search_results");
+  const next = await read("next_search_results");
+  expect((next.content as any).nextPageInstruction).toContain("expand_search");
+  expect(searchLibrary).toHaveBeenCalledOnce();
+  const keys = (page: any) => page.content.items.map((i: any) => i.item);
+  const combined = [...keys(first), ...keys(next)];
+  expect(combined).toEqual(refs.slice(0, combined.length));
+  expect(registry.candidateCounts()).toEqual({
+    previewed: combined.length,
+    total: 50,
+    turnUnique: combined.length,
+  });
+  expect(ctx.evidenceBudget.remainingChars).toBe(
+    60000 - first.evidenceCharsUsed! - next.evidenceCharsUsed!,
+  );
+  const premature = await read("finish_answer", {
+    answer: "No match",
+    evidenceInsufficient: true,
+    sourceIDs: [],
+  });
+  expect(JSON.stringify(premature)).toContain("expand_search");
+  const expanded = await read("expand_search");
+  expect(searchLibrary).toHaveBeenCalledTimes(2);
+  expect(keys(expanded)).toEqual(
+    refs.slice(combined.length, combined.length + keys(expanded).length),
+  );
+  expect(registry.candidateCounts().total).toBe(50);
+});
+
+it("uses the original search terms when expanding a resumed page and drops them on scope change", async () => {
+  const refs = [ref, extra];
+  const searchLibrary = vi.fn(async (_query, _user, options) => ({
+    items: refs.map((r) => candidate(r)),
+    sources: refs.map((r) => source(r)),
+    discovery: { fulltextDeferred: Boolean(options?.deferFulltext) },
+  }));
+  const registry = new ToolRegistry({ searchLibrary } as any);
+  const ctx: any = context();
+  const original = ctx.userQuery;
+  const read = (name: string, args: object = {}) =>
+    registry.execute({ id: name, name, arguments: args }, ctx);
+  registry.beginTurn("a", "first", undefined, false);
+  expect((await read("plan_search", plan)).ok).toBe(true);
+  expect(registry.beginTurn("a", "second", "first", true)).toBe(true);
+  ctx.userQuery = "下一页";
+  expect((await read("expand_search")).ok).toBe(true);
+  expect(searchLibrary.mock.calls.map((c) => c[1])).toEqual([original, original]);
+  expect(registry.beginTurn("a", "third", "second", true, ["1:other"])).toBe(false);
+  expect((await read("expand_search")).ok).toBe(false);
+  expect(searchLibrary).toHaveBeenCalledTimes(2);
+});
+
+it("accounts for unavailable items in the original pool and prefers expanded evidence over stale previews", async () => {
+  const refs = [ref, extra, { ...ref, itemKey: "PAPER003" }];
+  const registry = new ToolRegistry({
+    getItems: async () => ({
+      items: [candidate(extra), candidate(refs[2])],
+      sources: [source(extra), source(refs[2])],
+    }),
+    searchLibrary: async () => ({
+      items: [{ ...candidate(extra), fulltextMatchTerms: ["marker"] }],
+      sources: [source(extra)],
+    }),
+  } as any);
+  registry.beginTurn("c", "first", undefined, false);
+  Object.assign(registry, {
+    activePlan: { ...plan, id: "plan" },
+    fulltextDeferred: true,
+    remainingCandidates: refs.map((r) => candidate(r)),
+    poolKeys: new Set(refs.map((r) => "1:" + r.itemKey)),
+  });
+  registry.beginTurn("c", "second", "first", true);
+  const ctx: any = context();
+  const read = (name: string) =>
+    registry.execute({ id: name, name, arguments: {} }, ctx);
+  const expanded = await read("expand_search");
+  expect(expanded.ok).toBe(true);
+  const result = expanded.content as any;
+  expect(result.items[0].fulltextMatchTerms).toEqual(["marker"]);
+  expect(result.items.map((i: any) => i.item)).toEqual(refs.slice(1));
+  expect(result.coverage.unavailableInCurrentPool).toBe(1);
+  expect(registry.candidateCounts()).toEqual({
+    previewed: 2,
+    total: 3,
+    turnUnique: 2,
+    unavailable: 1,
+  });
+  expect(result.remainingCandidates).toBe(0);
+});
+
+it("refreshes only the next window across turns and reuses fresh, undelivered previews", async () => {
+  const refs = Array.from({ length: 50 }, (_, i) => ({
+    libraryID: 1,
+    itemKey: "R" + i,
+  }));
+  const getItems = vi.fn(async (batch: typeof refs) => ({
+    items: batch.map((r) => ({ ...candidate(r), sourceID: "fresh-" + r.itemKey })),
+    sources: batch.map((r) => ({ ...source(r), sourceID: "fresh-" + r.itemKey })),
+  }));
+  const registry = new ToolRegistry({ getItems } as any);
+  registry.beginTurn("c", "start", undefined, false);
+  Object.assign(registry, {
+    activePlan: { ...plan, id: "plan" },
+    remainingCandidates: refs.map((r) => candidate(r)),
+    poolKeys: new Set(refs.map((r) => "1:" + r.itemKey)),
+  });
+  expect(registry.beginTurn("c", "next", "start", true)).toBe(true);
+  const ctx: any = context();
+  const page = () =>
+    registry.execute({ id: "p", name: "next_search_results", arguments: {} }, ctx);
+  const first = await page();
+  expect(first.ok).toBe(true);
+  expect(getItems.mock.calls.flatMap(([batch]) => batch)).toEqual(refs.slice(0, 18));
+  expect(getItems.mock.calls.every(([batch]) => batch.length <= 8)).toBe(true);
+  const second = await page();
+  expect(getItems.mock.calls.flatMap(([batch]) => batch)).toEqual(
+    refs.slice(0, 18 + first.resultCount!),
+  );
+  const delivered = [...(first.content as any).items, ...(second.content as any).items];
+  expect(delivered.map((i) => i.item)).toEqual(refs.slice(0, delivered.length));
+  expect(delivered.every((i) => i.sourceID === "fresh-" + i.item.itemKey)).toBe(true);
+  expect(registry.resolveSources(["src-R0"])).toHaveLength(0);
+  expect(registry.resolveSources(["fresh-R0"])).toHaveLength(1);
+  getItems.mockClear();
+  registry.beginTurn("c", "low", "next", true);
+  ctx.evidenceBudget = { remainingChars: 3000 };
+  expect((await page()).content).toMatchObject({
+    evidenceDelivery: "budget-truncated",
+  });
+  expect(getItems).not.toHaveBeenCalled();
+});
+
 it("keeps new-plan previews separate from overlapping earlier candidates", async () => {
   const items = Array.from({ length: 30 }, (_, i) => ({
     libraryID: 1,

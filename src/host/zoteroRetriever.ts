@@ -75,14 +75,67 @@ export interface PaperSemanticSearchProvider {
   searchPapers(query: string, limit?: number): Promise<PaperSemanticSearchResult[]>;
 }
 
+// Keep each in-flight search bound to its originating turn, even if the user
+// starts a new one before a pending Zotero/worker query resolves.
+class RecallSession {
+  private cache = new Map<string, Promise<unknown>>();
+  read<T>(key: string, read: () => Promise<T>): Promise<T> {
+    const hit = this.cache.get(key);
+    if (hit) return hit as Promise<T>;
+    const pending = read().catch((error) => {
+      this.cache.delete(key);
+      throw error;
+    });
+    this.cache.set(key, pending);
+    return pending;
+  }
+
+  metadataIDs(
+    libraryID: number,
+    field: "title" | "quicksearch-titleCreatorYear" | "abstractNote" | "tag",
+    operator: "contains" | "is",
+    term: string,
+  ) {
+    const key = JSON.stringify([libraryID, field, operator, term]);
+    return this.read(`field:${key}`, async () => {
+      const search = new Zotero.Search();
+      (search as any).libraryID = libraryID;
+      search.addCondition(field, operator, term);
+      search.addCondition("noChildren", "true");
+      return validItemIDs(await search.search());
+    });
+  }
+}
+
+// Different terms and fields often return the same item. This lookup is local
+// to a single recall pass. The final document load still revalidates the scope.
+function scopeLookup(keys?: string[]) {
+  if (!keys) return undefined;
+  const allowed = new Set(keys);
+  const membership = new Map<number, boolean>();
+  return async (id: number) => {
+    const known = membership.get(id);
+    if (known !== undefined) return known;
+    const item = await Zotero.Items.getAsync(id);
+    if (!item) return false;
+    if (item.parentItemID) await Zotero.Items.getAsync(item.parentItemID);
+    const within = scopeAllowsRef(
+      { libraryID: item.libraryID, itemKey: item.key },
+      allowed,
+    );
+    membership.set(id, within);
+    return within;
+  };
+}
+
 export class ZoteroRetriever {
   private evidenceCaches = new Map<string, { text: string; cacheChars: number }>();
   private snippetCoverage: Array<Record<string, unknown>> = [];
-  private recallCache = new Map<string, Promise<any>>();
+  private recall = new RecallSession();
   resetEvidenceSession(): void {
     this.evidenceCaches.clear();
     this.snippetCoverage = [];
-    this.recallCache.clear();
+    this.recall = new RecallSession();
   }
   getSnippetCoverage() {
     return this.snippetCoverage;
@@ -109,8 +162,14 @@ export class ZoteroRetriever {
       checkpoint = now;
     };
     const userLibraryID = Zotero.Libraries.userLibraryID;
+    const session = this.recall;
     if (options.preferExactTitles) {
-      const direct = await this.resolveSuppliedTitles(query, userQuery, userLibraryID);
+      const direct = await this.resolveSuppliedTitles(
+        query,
+        userQuery,
+        userLibraryID,
+        session,
+      );
       if (direct) {
         timingsMs.exactTitleRecall = Date.now() - started;
         timingsMs.total = Date.now() - started;
@@ -118,11 +177,6 @@ export class ZoteroRetriever {
         return direct;
       }
     }
-    const directTitleIDs = await this.recallExactTitles(
-      userLibraryID,
-      query.exactTitles || [],
-    );
-    mark("exactTitleRecall");
     const cacheKey = JSON.stringify([
       userLibraryID,
       { ...query, limit: 50 },
@@ -133,22 +187,26 @@ export class ZoteroRetriever {
     const semanticRoutes = semanticQueryTexts(query, userQuery);
     // Independent worker recall can overlap Zotero search. Host DB searches and
     // semantic routes remain individually sequential, with identical route order.
-    const [{ metadataRecall, fulltextRecall }] = await Promise.all([
+    const [{ directTitleIDs, metadataRecall, fulltextRecall }] = await Promise.all([
       (async () => {
+        const directTitleIDs = query.exactTitles?.length
+          ? await this.recallExactTitles(userLibraryID, query.exactTitles, session)
+          : [];
+        mark("exactTitleRecall");
         const metadataStart = Date.now();
-        const metadataRecall: MetadataRecallResult = await this.cachedRecall(
+        const metadataRecall: MetadataRecallResult = await session.read(
           `metadata:${cacheKey}`,
-          () => this.recallRegularItems(userLibraryID, query, userQuery),
+          () => this.recallRegularItems(userLibraryID, query, userQuery, session),
         );
         timingsMs.metadataRecall = Date.now() - metadataStart;
         const fulltextStart = Date.now();
         const fulltextRecall: FulltextRecallResult = options.deferFulltext
           ? { ids: [], hitsByParentID: new Map() }
-          : await this.cachedRecall(`fulltext:${cacheKey}`, () =>
-              this.recallFulltextItems(userLibraryID, query, userQuery),
+          : await session.read(`fulltext:${cacheKey}`, () =>
+              this.recallFulltextItems(userLibraryID, query, userQuery, session),
             );
         timingsMs.fulltextRecall = Date.now() - fulltextStart;
-        return { metadataRecall, fulltextRecall };
+        return { directTitleIDs, metadataRecall, fulltextRecall };
       })(),
       (async () => {
         const semanticStart = Date.now();
@@ -156,7 +214,7 @@ export class ZoteroRetriever {
           for (const route of semanticRoutes) {
             try {
               semanticRouteResults.push(
-                await this.cachedRecall(`semantic:${route}`, () =>
+                await session.read(`semantic:${userLibraryID}:${route}`, () =>
                   this.semantic!.searchPapers(route, 30),
                 ),
               );
@@ -253,11 +311,14 @@ export class ZoteroRetriever {
     const documentByKey = new Map(
       documents.map((document) => [document.item.itemKey, document] as const),
     );
+    const hardFiltered = new Set(
+      documents.filter((document) => !passesHardFilters(document, query)),
+    );
     const semanticRanked: RetrievedItem[] = [];
     for (const hit of semanticHits) {
       if (hit.libraryID !== userLibraryID) continue;
       const document = documentByKey.get(hit.itemKey);
-      if (!document || !passesHardFilters(document, query)) continue;
+      if (!document || hardFiltered.has(document)) continue;
       const scored = scoredByKey.get(hit.itemKey) || scoreDocument(document, query);
       semanticRanked.push({
         ...scored,
@@ -281,6 +342,7 @@ export class ZoteroRetriever {
     mark("ranking");
     timingsMs.total = Date.now() - started;
     const sources = ranked.map((item) => this.toSource(item));
+    const previewTerms = recallTerms(query);
     const rankOf = (items: Array<{ item: ZoteroObjectRef }>, key: string) => {
       const index = items.findIndex((item) => item.item.itemKey === key);
       return index < 0 ? undefined : index + 1;
@@ -318,7 +380,7 @@ export class ZoteroRetriever {
           readWarnings: doc?.readWarnings,
           stage: !doc
             ? "not-loaded"
-            : !passesHardFilters(doc, query)
+            : hardFiltered.has(doc)
               ? "hard-filtered"
               : fusedRank
                 ? "selected"
@@ -326,7 +388,7 @@ export class ZoteroRetriever {
         };
       }),
       items: ranked.map((item, index) =>
-        this.toCandidate(item, undefined, sources[index].sourceID, recallTerms(query)),
+        this.toCandidate(item, undefined, sources[index].sourceID, previewTerms),
       ),
       sources,
       discovery: {
@@ -345,9 +407,7 @@ export class ZoteroRetriever {
         semanticRoutes: this.semantic ? semanticRoutes : [],
         documentsLoaded: documents.length,
         documentsCapped: Math.max(0, itemIDs.length - MAX_LOCAL_DOCUMENTS),
-        hardFiltered: documents.filter(
-          (document) => !passesHardFilters(document, query),
-        ).length,
+        hardFiltered: hardFiltered.size,
         degradedFields: documents
           .flatMap((document) => document.readWarnings || [])
           .reduce<Record<string, number>>((counts, field) => {
@@ -358,34 +418,19 @@ export class ZoteroRetriever {
     };
   }
 
-  private cachedRecall<T>(key: string, read: () => Promise<T>): Promise<T> {
-    let pending = this.recallCache.get(key);
-    if (!pending) {
-      pending = read().catch((error) => {
-        this.recallCache.delete(key);
-        throw error;
-      });
-      this.recallCache.set(key, pending);
-    }
-    return pending;
-  }
-
   private async resolveSuppliedTitles(
     query: RetrievalQuery,
     userQuery: string,
     libraryID: number,
+    session: RecallSession,
   ): Promise<Awaited<ReturnType<ZoteroRetriever["searchLibrary"]>> | undefined> {
     const titles = suppliedExactTitles(query, userQuery);
     if (!titles.length) return undefined;
     const documents = new Map<number, SearchDocument>();
     for (const title of titles) {
-      const search = new Zotero.Search();
-      (search as any).libraryID = libraryID;
-      search.addCondition("title", "is", title);
-      search.addCondition("noChildren", "true");
       try {
         const ids = await filterScopeIDs(
-          validItemIDs(await search.search()),
+          await session.metadataIDs(libraryID, "title", "is", title),
           query.scopeItemKeys,
         );
         if (!ids.length || ids.length > 50) return undefined;
@@ -421,9 +466,10 @@ export class ZoteroRetriever {
     const ranked = rankDocuments([...documents.values()], { ...query, limit: 50 });
     if (ranked.length !== documents.size) return undefined;
     const sources = ranked.map((item) => this.toSource(item));
+    const previewTerms = recallTerms(query);
     return {
       items: ranked.map((item, index) =>
-        this.toCandidate(item, undefined, sources[index].sourceID, recallTerms(query)),
+        this.toCandidate(item, undefined, sources[index].sourceID, previewTerms),
       ),
       sources,
       trace: ranked.map((item, index) => ({
@@ -455,13 +501,9 @@ export class ZoteroRetriever {
   ): Promise<{ items: RetrievalCandidate[]; sources: SourceReference[] }> {
     const documents: SearchDocument[] = [];
     let attachmentCount = 0;
+    const scopedKeys = query.scopeItemKeys ? new Set(query.scopeItemKeys) : undefined;
     for (const ref of dedupeObjectRefs(candidateRefs)
-      .filter((ref) =>
-        scopeAllowsRef(
-          ref,
-          query.scopeItemKeys ? new Set(query.scopeItemKeys) : undefined,
-        ),
-      )
+      .filter((ref) => scopeAllowsRef(ref, scopedKeys))
       .slice(0, 12)) {
       if (attachmentCount >= maxAttachments) break;
       const parent = Zotero.Items.getByLibraryAndKey(ref.libraryID, ref.itemKey);
@@ -494,9 +536,10 @@ export class ZoteroRetriever {
       item.matchedFields.includes("fulltext"),
     );
     const sources = ranked.map((item) => this.toSource(item, "fulltext"));
+    const previewTerms = recallTerms(query);
     return {
       items: ranked.map((item, index) =>
-        this.toCandidate(item, "indexed", sources[index].sourceID, recallTerms(query)),
+        this.toCandidate(item, "indexed", sources[index].sourceID, previewTerms),
       ),
       sources,
     };
@@ -676,13 +719,6 @@ export class ZoteroRetriever {
           ? await Zotero.Items.getAsync(resolved.parentItemID)
           : resolved;
       if (item && !item.deleted && isRegularItem(item)) {
-        const retrieved = {
-          ...(await this.toDocument(item)),
-          provenance: ["metadata", "abstract"] as RetrievalProvenance[],
-          score: 1,
-          matchedFields: [] as EvidenceSnippet["field"][],
-        };
-        const source = this.toSource(retrieved, "abstract");
         if (
           items.some(
             (entry) =>
@@ -691,6 +727,13 @@ export class ZoteroRetriever {
           )
         )
           continue;
+        const retrieved = {
+          ...(await this.toDocument(item)),
+          provenance: ["metadata", "abstract"] as RetrievalProvenance[],
+          score: 1,
+          matchedFields: [] as EvidenceSnippet["field"][],
+        };
+        const source = this.toSource(retrieved, "abstract");
         const candidate = this.toCandidate(retrieved, undefined, source.sourceID);
         if (fullAuthors) {
           candidate.authors = retrieved.authors;
@@ -734,30 +777,70 @@ export class ZoteroRetriever {
 
   async listAnnotations(
     ref: ZoteroObjectRef,
+    onIncomplete?: () => void,
   ): Promise<Array<{ ref: ZoteroObjectRef; text: string }>> {
     const item = Zotero.Items.getByLibraryAndKey(ref.libraryID, ref.itemKey);
-    if (!item) return [];
-    const attachmentIDs = isAttachmentItem(item)
-      ? [item.id]
-      : (item as any).getAttachments?.() || [];
+    if (!item || item.deleted) {
+      onIncomplete?.();
+      return [];
+    }
+    const direct = isAttachmentItem(item);
+    if (!direct) await Zotero.Items.loadDataTypes?.([item], ["childItems"]);
+    const attachmentIDs = direct ? [item.id] : item.getAttachments?.() || [];
     const result: Array<{ ref: ZoteroObjectRef; text: string }> = [];
+    let failedAttachments = 0;
+    let failedAnnotations = 0;
     for (const attachmentID of attachmentIDs) {
-      const attachment = await Zotero.Items.getAsync(attachmentID);
-      // Zotero returns annotation Item objects, unlike getNotes/getAttachments IDs.
-      // Feeding these objects to getAsync coerces them to NaN and breaks the parent paper.
-      const annotations = (attachment as any)?.getAnnotations?.() || [];
-      const annotationList = Array.isArray(annotations) ? annotations : [annotations];
-      for (const annotation of annotationList.filter((entry): entry is Zotero.Item =>
-        Boolean(entry),
-      )) {
-        const text = [
-          String((annotation as any).annotationText || ""),
-          String((annotation as any).annotationComment || ""),
-        ]
-          .filter(Boolean)
-          .join(" — ");
-        if (text) result.push({ ref: this.ref(annotation), text: clip(text, 4000) });
+      let annotations: Zotero.Item[];
+      try {
+        const attachment = direct ? item : await Zotero.Items.getAsync(attachmentID);
+        if (!attachment) {
+          failedAttachments++;
+          continue;
+        }
+        // Linked URLs throw on getAnnotations(). Let Zotero decide which file
+        // formats support its reader, including EPUB and HTML snapshots.
+        if (
+          attachment.deleted ||
+          attachment.isFileAttachment?.() === false ||
+          ("attachmentReaderType" in attachment && !attachment.attachmentReaderType)
+        )
+          continue;
+        await Zotero.Items.loadDataTypes?.([attachment], ["childItems"]);
+        // getAnnotations returns Item objects, unlike getAttachments and getNotes.
+        annotations = attachment.getAnnotations(false);
+        if (!Array.isArray(annotations)) {
+          failedAttachments++;
+          continue;
+        }
+      } catch {
+        failedAttachments++;
+        continue;
       }
+      for (const annotation of annotations) {
+        try {
+          if (!annotation?.key) {
+            failedAnnotations++;
+            continue;
+          }
+          if (annotation.deleted) continue;
+          await Zotero.Items.loadDataTypes?.([annotation], ["annotation"]);
+          const text = [annotation.annotationText, annotation.annotationComment]
+            .filter(Boolean)
+            .join(" — ");
+          if (text) result.push({ ref: this.ref(annotation), text: clip(text, 4000) });
+        } catch {
+          failedAnnotations++;
+        }
+      }
+    }
+    if (failedAttachments || failedAnnotations) {
+      onIncomplete?.();
+      Zotero.logError(
+        new Error(
+          `ZaiChat incomplete annotation read: ${failedAttachments} attachment(s), ${failedAnnotations} annotation(s) failed`,
+        ),
+      );
     }
     return result;
   }
@@ -766,6 +849,7 @@ export class ZoteroRetriever {
     libraryID: number,
     query: RetrievalQuery,
     userQuery = "",
+    session = this.recall,
   ): Promise<MetadataRecallResult> {
     const terms = [
       ...new Set([...literalUserTerms(userQuery), ...recallTerms(query)]),
@@ -782,85 +866,31 @@ export class ZoteroRetriever {
       return { ids, provenanceByID };
     }
     const buckets: RecallBucket[] = [];
+    const inScope = scopeLookup(query.scopeItemKeys);
+    const fields = [
+      ["quicksearch-titleCreatorYear", "metadata", "title"],
+      ["abstractNote", "abstract", "abstract"],
+      ["tag", "tag", "tag"],
+    ] as const;
     for (const term of terms) {
-      const metadataIDs: number[] = [];
-      const search = new Zotero.Search();
-      (search as any).libraryID = libraryID;
-      search.addCondition("quicksearch-titleCreatorYear", "contains", term);
-      search.addCondition("noChildren", "true");
-      try {
-        for (const id of validItemIDs(
-          await this.cachedRecall(
-            `metadata-field:${JSON.stringify([libraryID, "titleCreatorYear", term])}`,
-            () => search.search(),
-          ),
-        )) {
-          if (
-            query.scopeItemKeys &&
-            !(await filterScopeIDs([id], query.scopeItemKeys)).length
-          )
-            continue;
-          metadataIDs.push(id);
-          markProvenance(provenanceByID, id, "metadata");
+      for (const [field, provenance, label] of fields) {
+        const ids: number[] = [];
+        try {
+          const hits = await session.metadataIDs(libraryID, field, "contains", term);
+          for (const id of hits) {
+            if (inScope && !(await inScope(id))) continue;
+            ids.push(id);
+            markProvenance(provenanceByID, id, provenance);
+          }
+        } catch (error) {
+          Zotero.logError(
+            new Error(
+              `ZaiChat ${label} search failed for one term: ${safeError(error)}`,
+            ),
+          );
         }
-      } catch (error) {
-        Zotero.logError(
-          new Error(`ZaiChat title search failed for one term: ${safeError(error)}`),
-        );
+        if (ids.length) buckets.push({ term, ids });
       }
-      if (metadataIDs.length) buckets.push({ term, ids: metadataIDs });
-      const abstractIDs: number[] = [];
-      const abstractSearch = new Zotero.Search();
-      (abstractSearch as any).libraryID = libraryID;
-      abstractSearch.addCondition("abstractNote", "contains", term);
-      abstractSearch.addCondition("noChildren", "true");
-      try {
-        for (const id of validItemIDs(
-          await this.cachedRecall(
-            `metadata-field:${JSON.stringify([libraryID, "abstractNote", term])}`,
-            () => abstractSearch.search(),
-          ),
-        )) {
-          if (
-            query.scopeItemKeys &&
-            !(await filterScopeIDs([id], query.scopeItemKeys)).length
-          )
-            continue;
-          abstractIDs.push(id);
-          markProvenance(provenanceByID, id, "abstract");
-        }
-      } catch (error) {
-        Zotero.logError(
-          new Error(`ZaiChat abstract search failed for one term: ${safeError(error)}`),
-        );
-      }
-      if (abstractIDs.length) buckets.push({ term, ids: abstractIDs });
-      const tagIDs: number[] = [];
-      const tagSearch = new Zotero.Search();
-      (tagSearch as any).libraryID = libraryID;
-      tagSearch.addCondition("tag", "contains", term);
-      tagSearch.addCondition("noChildren", "true");
-      try {
-        for (const id of validItemIDs(
-          await this.cachedRecall(
-            `metadata-field:${JSON.stringify([libraryID, "tag", term])}`,
-            () => tagSearch.search(),
-          ),
-        )) {
-          if (
-            query.scopeItemKeys &&
-            !(await filterScopeIDs([id], query.scopeItemKeys)).length
-          )
-            continue;
-          tagIDs.push(id);
-          markProvenance(provenanceByID, id, "tag");
-        }
-      } catch (error) {
-        Zotero.logError(
-          new Error(`ZaiChat tag search failed for one term: ${safeError(error)}`),
-        );
-      }
-      if (tagIDs.length) buckets.push({ term, ids: tagIDs });
     }
     return {
       ids: fuseRecallBuckets(buckets, MAX_METADATA_DISCOVERY_CANDIDATES),
@@ -872,6 +902,7 @@ export class ZoteroRetriever {
     libraryID: number,
     query: RetrievalQuery,
     userQuery = "",
+    session = this.recall,
   ): Promise<FulltextRecallResult> {
     const terms = fulltextDiscoveryTerms(
       query,
@@ -882,15 +913,24 @@ export class ZoteroRetriever {
     const buckets: RecallBucket[] = [];
     const attachmentCache = new Map<number, Zotero.Item | undefined>();
     const parentCache = new Map<number, Zotero.Item | undefined>();
+    const inScope = scopeLookup(query.scopeItemKeys);
+    const routePrefix =
+      "indexed:" + JSON.stringify([libraryID, query.scopeItemKeys]) + ":";
     for (const term of terms) {
-      const search = new Zotero.Search();
-      (search as any).libraryID = libraryID;
-      search.addCondition("fulltextContent", "contains", term);
       let attachmentIDs: number[] = [];
       try {
-        attachmentIDs = (
-          await filterScopeIDs(validItemIDs(await search.search()), query.scopeItemKeys)
-        ).slice(0, MAX_FULLTEXT_HITS_PER_ROUTE);
+        attachmentIDs = await session.read(routePrefix + term, async () => {
+          const search = new Zotero.Search();
+          (search as any).libraryID = libraryID;
+          search.addCondition("fulltextContent", "contains", term);
+          const ids: number[] = [];
+          for (const id of validItemIDs(await search.search())) {
+            if (inScope && !(await inScope(id))) continue;
+            ids.push(id);
+            if (ids.length === MAX_FULLTEXT_HITS_PER_ROUTE) break;
+          }
+          return ids;
+        });
       } catch (error) {
         Zotero.logError(
           new Error(
@@ -943,6 +983,7 @@ export class ZoteroRetriever {
   private async recallExactTitles(
     libraryID: number,
     titles: string[],
+    session = this.recall,
   ): Promise<number[]> {
     const ids = new Set<number>();
     for (const title of titles.slice(0, 4)) {
@@ -953,12 +994,14 @@ export class ZoteroRetriever {
         const operators =
           index === 0 ? (["is", "contains"] as const) : (["contains"] as const);
         for (const operator of operators) {
-          const search = new Zotero.Search();
-          (search as any).libraryID = libraryID;
-          search.addCondition("title", operator, variant);
-          search.addCondition("noChildren", "true");
           try {
-            for (const id of validItemIDs(await search.search())) ids.add(id);
+            for (const id of await session.metadataIDs(
+              libraryID,
+              "title",
+              operator,
+              variant,
+            ))
+              ids.add(id);
           } catch (error) {
             Zotero.logError(
               new Error(`ZaiChat exact-title search failed: ${safeError(error)}`),
@@ -969,12 +1012,13 @@ export class ZoteroRetriever {
       const tokenHits = new Map<number, number>();
       const tokens = titleRecallTokens(normalized);
       for (const token of tokens) {
-        const search = new Zotero.Search();
-        (search as any).libraryID = libraryID;
-        search.addCondition("title", "contains", token);
-        search.addCondition("noChildren", "true");
         try {
-          for (const id of validItemIDs(await search.search()))
+          for (const id of await session.metadataIDs(
+            libraryID,
+            "title",
+            "contains",
+            token,
+          ))
             tokenHits.set(id, (tokenHits.get(id) || 0) + 1);
         } catch (error) {
           Zotero.logError(
@@ -1021,7 +1065,7 @@ export class ZoteroRetriever {
     const creators = read("authors", () => item.getCreators?.() || [], []);
     const childNotes = await readChildren("notes", () => this.listNotes(ref));
     const childAnnotations = await readChildren("annotations", () =>
-      this.listAnnotations(ref),
+      this.listAnnotations(ref, () => readWarnings.push("annotations")),
     );
     return {
       readWarnings,

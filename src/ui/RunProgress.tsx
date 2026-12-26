@@ -12,6 +12,8 @@ export function RunProgress({ run }: { run?: AgentRun }) {
   const labels: Record<string, string> = {
     plan_search: "Searching library",
     expand_search: "Expanding local search",
+    next_search_results: "Paging candidates",
+    list_item_annotations: "Reading annotations",
     search_authors: "Checking authors",
     read_abstracts: "Reading abstracts",
     verify_candidates: "Verifying evidence",
@@ -36,9 +38,11 @@ export function RunProgress({ run }: { run?: AgentRun }) {
     <details className="zaichat-run-progress">
       <summary>
         <span className="zaichat-working-indicator" aria-hidden="true" />
-        {t(label)}
+        <span className="zaichat-progress-label">{t(label)}</span>
         <span className="zaichat-progress-count">
-          {run.toolCallCount} {t("tool calls")}
+          {run.toolCallCount === 1
+            ? t("1 tool call")
+            : run.toolCallCount + " " + t("tool calls")}
         </span>
       </summary>
       <div className="zaichat-progress-events">

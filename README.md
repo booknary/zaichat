@@ -4,13 +4,15 @@
 
 Search your Zotero library in everyday language, check numbered citations against the evidence, then select papers for a follow-up. You can start with titles and abstracts **without building a vector index**.
 
-[Download beta.57 XPI](https://github.com/booknary/zaichat/releases/download/v0.8.0-beta.57/zaichat-0.8.0-beta.57.xpi) · [Release notes](https://github.com/booknary/zaichat/releases/tag/v0.8.0-beta.57) · [Provider setup](docs/provider-compatibility.md)
+[Download beta.60 XPI](https://github.com/booknary/zaichat/releases/download/v0.8.0-beta.60/zaichat-0.8.0-beta.60.xpi) · [Video tutorial (MP4)](https://github.com/booknary/zaichat/releases/download/v0.8.0-beta.60/zaichat-beta60-tutorial-zh-CN.mp4) · [Release notes](https://github.com/booknary/zaichat/releases/tag/v0.8.0-beta.60) · [Provider setup](docs/provider-compatibility.md)
+
+The video uses demo data with on-screen instructions in Chinese. For English instructions, follow the illustrated walkthrough below.
 
 Zotero 9–10.0. The optional local semantic runtime requires Windows x64 CPU.
 
 ## Install and open ZaiChat
 
-1. Download `zaichat-0.8.0-beta.57.xpi`. In **Tools → Plugins**, open the gear menu, choose **Install Plugin From File…** and select the XPI. Restart if prompted. The source ZIP is for development.
+1. Download `zaichat-0.8.0-beta.60.xpi`. In **Tools → Plugins**, open the gear menu, choose **Install Plugin From File…** and select the XPI. Restart if prompted. When upgrading, you can keep your existing index.
 2. In **Settings → ZaiChat**, choose a provider and enter its API base URL, key and chat model ID. Save the profile and test the connection. Options include DeepSeek, Alibaba Cloud Bailian, Volcano Ark, OpenAI and compatible services. Tests and chats may incur fees. A remote provider receives your question and relevant library excerpts. Check that you can share them before sending.
 3. Click the toolbar icon or press **Ctrl/Cmd + Shift + J**. Click the model name in the header to switch saved profiles. To change the startup default, open **Model options**, select **Use as default on startup** and save.
 
@@ -19,13 +21,13 @@ Zotero 9–10.0. The optional local semantic runtime requires Windows x64 CPU.
 
 <img src="docs/screenshots/beta57/en-model.png" width="480" alt="Saved models grouped by provider with a current checkmark and a separate default label">
 
-Search appears when you have more than four profiles. Changing reasoning settings updates the selected profile. A model in a catalog may lack chat or tool support. Check the region, endpoint and actual model ID against the [provider guide](docs/provider-compatibility.md). Remote endpoints require HTTPS. HTTP is available on loopback.
+Search appears when you have more than four profiles. Changing reasoning settings updates the selected profile. Expand **API, tools and reasoning** in settings for protocol options. A model in a catalog may lack chat or tool support. Check the region, endpoint and request model ID against the [provider guide](docs/provider-compatibility.md). Use a direct HTTPS endpoint for remote services. HTTP is available on loopback.
 
 </details>
 
 ## Walkthrough · Find two papers and compare their evidence
 
-These screenshots replay real model answers in Zotero using an isolated copy of one collection with 66 public bibliographic records and available abstracts. The demo excludes PDFs and private notes. Switching the interface to English preserves the original Chinese questions and answers. The prompts below are translations you can adapt.
+These beta.57 screenshots replay real model answers in Zotero using an isolated copy of one collection with 66 public bibliographic records and available abstracts. The demo excludes PDFs and private notes. The interface is in English and the original questions and answers are in Chinese. The prompts below are translations you can adapt. Some controls have moved in beta.60.
 
 ### 1. Limit the search to one collection
 
@@ -35,7 +37,7 @@ Select a collection in Zotero. The example uses **2-Publux-文献阅读**. Above
 
 <img src="docs/screenshots/beta57/en-scope.png" width="540" alt="Collection selected in the scope menu above the first question">
 
-**Scope** controls where the plugin searches. The **+** button adds context to one message. You can search a collection without adding it as context.
+**Scope** controls where the plugin searches. The **+** button adds context to one message. Sending clears those checkmarks. The scope stays active, and earlier messages may still be included in follow-ups.
 
 ### 2. Send the question and check the citations
 
@@ -46,6 +48,8 @@ Click **Send**. This example returned papers by Chen and Chang. Click **[1]** to
 The quick task visible in the input applies to the next message. The **Search record** can show more previewed papers than cited papers. This answer uses two abstracts. Use **Locate** or **Open** to check a record or an available attachment.
 
 ### 3. Compare only those papers
+
+With five or more papers in an answer, filter by title or citation number. Filtering keeps earlier selections and the original citation numbers. Clear the search box and check **Selected only** to review all the papers you picked.
 
 The screenshot shows the selection before you click. Check both cards and click **Compare** above the cards. The **Compare papers** quick task near the input does not restrict the search on its own. Verify the scope shows two selected papers. ZaiChat fills an empty draft and preserves existing text. Edit the draft and send when ready.
 
@@ -59,7 +63,9 @@ Here, the second paper discusses the first study. Check whether two papers repre
 
 Use **Copy answer** to include sources. To create a child note, choose **Save as note**, select the parent paper, review the preview and confirm. Saving makes no model call and can be undone.
 
-Open **Chat history** at the upper left to search titles and messages. Use **⋯** to pin, rename, export Markdown or delete a conversation. Drafts stay separate while switching chats in the same view. Save important text before closing the window.
+To find a question or answer in this chat, click the magnifying glass or press **Ctrl/Cmd + F** while the chat has focus. Use **Enter** or **Shift + Enter** to move between matches and **Esc** to close. While reading earlier messages, use **↓ Latest** to resume following replies.
+
+Open **Chat history** at the upper left to search across chats. Use **⋯** to pin, rename, export Markdown or delete a conversation. Drafts stay separate while switching chats in the same view. Save important text before closing the window.
 
 ## What it does
 
@@ -82,8 +88,7 @@ Open **Chat history** at the upper left to search titles and messages. Use **⋯
 
 ## Optional local semantic search
 
-In **Settings → ZaiChat → Local semantic index**, enable semantic search, select a
-model, then choose **Download, verify and select** and confirm the download.
+In **Settings → ZaiChat**, expand **Semantic search settings**, check **Enable local semantic search** and click **Save settings**. Under **Local semantic index**, expand **Model deployment**, select a model, then choose **Download, verify and select** and confirm the download.
 The Windows x64 worker is bundled; **users do not install Python or start a server**.
 Model files are downloaded separately from the pinned Hugging Face model versions
 through **hf-mirror.com**, verified by size/SHA-256, and embedding-self-tested.
@@ -116,7 +121,7 @@ Switching providers within a conversation can send earlier questions and answers
 
 “Local-first” does **not** mean model requests are offline. Your configured chat
 provider receives questions, selected context and bounded candidate/evidence text.
-API keys are stored in Zotero preferences, not an OS encrypted credential vault.
+Zotero stores API keys in preferences outside the OS credential vault. A saved key stays hidden in the form. Re-enter the key after changing the provider, URL scheme, host or port.
 No key, personal conversations, index or model weights are distributed in the XPI.
 
 Conversations live in `<Zotero profile>/zaichat/conversations/`; semantic data is

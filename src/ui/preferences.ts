@@ -1,7 +1,14 @@
-import { providerPresets } from "../agent/providerPresets";
+import { providerPresets, resolveAPIStyle } from "../agent/providerPresets";
+import {
+  endpointError,
+  isLocalURL,
+  modelConnection,
+  parseModelEndpoint,
+} from "../agent/modelEndpoint";
 import { createID } from "../utils/ids";
 import {
   getPref,
+  readEditableModelProfiles,
   readModelProfiles,
   setPref,
   writeModelProfiles,
@@ -11,19 +18,35 @@ import {
   resolveProviderCapabilities,
   reasoningModes,
 } from "../agent/providerCapabilities";
-import { probeProviderCapabilities } from "../agent/providerProbe";
+import { probeProviderCapabilities, ProviderProbeCheck } from "../agent/providerProbe";
 import { SemanticDataStatus } from "../semantic/semanticDataManager";
-import { fetchModelCatalog } from "../agent/modelCatalog";
+import {
+  catalogAlternative,
+  catalogRequestID,
+  fetchModelCatalog,
+} from "../agent/modelCatalog";
 import { renderSemanticModelControls } from "./semanticModelControls";
 import { hostMenuText } from "../host/uiLocale";
+import { profileLabel } from "./menuLocale";
 
-export function renderPreferences(win: Window, editingID?: string): void {
-  const t = hostMenuText();
+const activeProbes = new WeakMap<Document, AbortController>();
+
+export function renderPreferences(
+  win: Window,
+  editingID?: string,
+  services: {
+    probe?: typeof probeProviderCapabilities;
+    catalog?: typeof fetchModelCatalog;
+    translate?: ReturnType<typeof hostMenuText>;
+  } = {},
+): void {
+  const t = services.translate ?? hostMenuText();
   const doc = win.document;
   const root = doc.getElementById("zaichat-preferences-root");
   if (!root) return;
+  activeProbes.get(doc)?.abort();
   root.replaceChildren();
-  const profiles = readModelProfiles();
+  const profiles = readEditableModelProfiles();
   const profile =
     (editingID === "new"
       ? undefined
@@ -45,30 +68,49 @@ export function renderPreferences(win: Window, editingID?: string): void {
       evidenceBudgetChars: 60000,
     } as any);
 
-  const profileControls = element(doc, "div", "zaichat-pref-actions");
+  const profileControls = element(
+    doc,
+    "div",
+    "zaichat-pref-actions zaichat-profile-actions",
+  );
+  const profileHeading = element(doc, "label");
+  profileHeading.textContent = t("Saved model profiles");
   const profileList = element(doc, "select") as HTMLSelectElement;
   profileList.id = "zaichat-pref-profiles";
+  profileHeading.setAttribute("for", profileList.id);
   profileList.setAttribute("aria-label", t("Saved model profiles"));
   for (const entry of editingID === "new" || !profiles.length
     ? [...profiles, profile]
     : profiles) {
     const option = element(doc, "option") as HTMLOptionElement;
     option.value = entry.id;
-    option.textContent =
-      entry.displayName +
-      " · " +
-      entry.model +
-      (entry.id === getPref("defaultModelProfileID") ? " · " + t("Default") : "");
+    option.textContent = profileLabel(entry);
     profileList.append(option);
   }
+  const refreshLabels = () => {
+    const stored = readEditableModelProfiles();
+    for (const option of Array.from(profileList.options) as HTMLOptionElement[]) {
+      const entry = stored.find((p) => p.id === option.value);
+      if (entry)
+        option.textContent =
+          profileLabel(entry) +
+          (entry.id === getPref("defaultModelProfileID") ? " · " + t("Default") : "");
+    }
+  };
+  refreshLabels();
   profileList.value = profile.id;
-  profileList.addEventListener("change", () =>
-    renderPreferences(win, profileList.value),
-  );
+  const switchProfile = (id: string) => {
+    renderPreferences(win, id, services);
+    const next = doc.getElementById(
+      id === "new" ? "zaichat-pref-platform" : profileList.id,
+    ) as HTMLSelectElement | null;
+    next?.focus();
+  };
+  profileList.addEventListener("change", () => switchProfile(profileList.value));
   const addProfile = element(doc, "button") as HTMLButtonElement;
   addProfile.id = "zaichat-pref-add-profile";
   addProfile.textContent = t("New model profile");
-  addProfile.addEventListener("click", () => renderPreferences(win, "new"));
+  addProfile.addEventListener("click", () => switchProfile("new"));
   const defaultProfile = element(doc, "button") as HTMLButtonElement;
   defaultProfile.id = "zaichat-pref-set-default";
   defaultProfile.textContent = t(
@@ -77,10 +119,11 @@ export function renderPreferences(win: Window, editingID?: string): void {
       : "Set as default",
   );
   defaultProfile.disabled =
-    !profiles.some((entry) => entry.id === profile.id) ||
+    !profiles.some((entry) => entry.id === profile.id && entry.baseURL) ||
     profile.id === getPref("defaultModelProfileID");
   defaultProfile.addEventListener("click", () => {
     setPref("defaultModelProfileID", profile.id);
+    refreshLabels();
     defaultProfile.textContent = t("Default profile");
     defaultProfile.disabled = true;
     (Zotero as any).ZaiChat?.data?.manager?.settingsChanged();
@@ -89,8 +132,13 @@ export function renderPreferences(win: Window, editingID?: string): void {
   profileHint.textContent = t(
     "Save before switching profiles. Each profile keeps its own endpoint, key and model.",
   );
-  profileControls.append(profileList, addProfile, defaultProfile, profileHint);
-  const grid = element(doc, "div", "zaichat-pref-grid");
+  profileControls.append(
+    profileHeading,
+    profileList,
+    addProfile,
+    defaultProfile,
+    profileHint,
+  );
   const displayMode = element(doc, "select") as HTMLSelectElement;
   displayMode.id = "zaichat-display-mode";
   for (const [value, label] of [
@@ -132,37 +180,147 @@ export function renderPreferences(win: Window, editingID?: string): void {
   const name = input(doc, "text", profile.displayName);
   const url = input(doc, "url", profile.baseURL);
   url.id = "zaichat-pref-base-url";
-  const key = input(doc, "password", profile.apiKey);
+  // Existing keys stay out of the DOM, even in password fields.
+  const keyControls = element(doc, "div", "zaichat-key-controls");
+  const key = input(doc, "password");
+  key.id = "zaichat-pref-key";
+  key.setAttribute("autocomplete", "off");
+  key.setAttribute("aria-label", t("API key"));
+  const removeKey = element(doc, "button") as HTMLButtonElement;
+  removeKey.id = "zaichat-pref-clear-key";
+  removeKey.textContent = t("Clear key");
+  const keyNotice = element(doc, "small");
+  keyNotice.setAttribute("role", "status");
+  keyControls.append(key, removeKey, keyNotice);
+  let savedKey = profile.apiKey;
+  let hadKey = Boolean(savedKey);
+  let keyOrigin = parseModelEndpoint(profile.baseURL)?.origin;
+  const updateKeyControls = () => {
+    key.disabled = !keyOrigin;
+    key.placeholder = savedKey ? t("Saved key. Type to replace.") : "";
+    removeKey.hidden = !(savedKey || key.value);
+    keyNotice.textContent = !keyOrigin
+      ? t(endpointError)
+      : !savedKey && !key.value && hadKey
+        ? t("Key cleared. Save to apply or reopen this profile to cancel.")
+        : "";
+  };
+  const clearKey = () => {
+    key.value = "";
+    savedKey = "";
+    updateKeyControls();
+  };
+  const connection = () =>
+    modelConnection({
+      baseURL: url.value,
+      apiKey: key.value || savedKey,
+      apiKeyOrigin: keyOrigin || "",
+    });
+  updateKeyControls();
   const model = input(doc, "text", profile.model);
   model.id = "zaichat-pref-model";
-  const modelControls = element(doc, "div");
+  model.setAttribute("aria-label", t("Request model ID"));
+  const modelControls = element(doc, "div", "zaichat-model-controls");
   const modelList = element(doc, "select") as HTMLSelectElement;
+  modelList.id = "zaichat-pref-model-catalog";
   modelList.setAttribute("aria-label", t("提供商模型列表"));
   const fetchModels = element(doc, "button") as HTMLButtonElement;
+  fetchModels.id = "zaichat-pref-fetch-models";
   fetchModels.textContent = t("获取模型列表");
   const catalogStatus = element(doc, "span");
   modelList.hidden = true;
-  modelControls.append(model, fetchModels, modelList, catalogStatus);
+  const alias = element(doc, "div", "zaichat-model-alias");
+  const aliasHint = element(doc, "small");
+  aliasHint.textContent = t("Bailian usually omits vanchin/ in requests.");
+  const toggleID = element(doc, "button") as HTMLButtonElement;
+  alias.append(aliasHint, toggleID);
+  modelControls.append(model, alias, fetchModels, modelList, catalogStatus);
+  const catalogProvider = () => ({
+    baseURL: url.value,
+    provider: platform.value as ModelProfile["provider"],
+  });
+  let catalogID = model.value.trim();
+  const updateAlias = () => {
+    const requestID = model.value.trim();
+    const provider = catalogProvider();
+    if (requestID !== catalogID && requestID !== catalogRequestID(provider, catalogID))
+      catalogID = requestID;
+    const alternative = catalogAlternative(provider, catalogID, requestID);
+    model.title = requestID;
+    alias.hidden = !alternative;
+    toggleID.title = alternative?.id || "";
+    toggleID.textContent = alternative ? t(alternative.label) : "";
+    modelList.value = catalogID;
+    if (modelList.selectedIndex < 0) modelList.value = "";
+  };
+  const setRequestID = (value: string) => {
+    model.value = value;
+    model.dispatchEvent(new doc.defaultView!.Event("input", { bubbles: true }));
+  };
+  model.addEventListener("input", updateAlias);
+  toggleID.addEventListener("click", () => {
+    const alternative = catalogAlternative(
+      catalogProvider(),
+      catalogID,
+      model.value.trim(),
+    );
+    if (alternative) setRequestID(alternative.id);
+  });
   modelList.addEventListener("change", () => {
     if (modelList.value) {
-      model.value = modelList.value;
-      updateEffortOptions();
+      catalogID = modelList.value;
+      setRequestID(catalogRequestID(catalogProvider(), catalogID));
     }
   });
+  updateAlias();
   let catalogRequest = 0;
+  const status = element(doc, "div", "zaichat-pref-test-status");
+  status.setAttribute("role", "status");
+  const test = element(doc, "button") as HTMLButtonElement;
+  test.id = "zaichat-pref-test";
+  test.textContent = t("Test connection");
+  const invalidateTest = () => {
+    activeProbes.get(doc)?.abort();
+    status.replaceChildren();
+    status.classList.remove("zaichat-error");
+  };
   const invalidateCatalog = () => {
     catalogRequest++;
+    invalidateTest();
     modelList.hidden = true;
+    modelList.replaceChildren();
+    catalogID = model.value.trim();
+    updateAlias();
     catalogStatus.textContent = "";
   };
-  url.addEventListener("input", invalidateCatalog);
-  key.addEventListener("input", invalidateCatalog);
+  const refreshEndpoint = (changedPlatform = false) => {
+    const previous = keyOrigin;
+    keyOrigin = parseModelEndpoint(url.value)?.origin;
+    if (changedPlatform || previous !== keyOrigin) clearKey();
+    invalidateCatalog();
+  };
+  url.addEventListener("input", () => refreshEndpoint());
+  url.addEventListener("change", () => refreshEndpoint());
+  removeKey.addEventListener("click", () => {
+    clearKey();
+    invalidateCatalog();
+  });
+  key.addEventListener("input", () => {
+    if (key.value) savedKey = "";
+    updateKeyControls();
+    invalidateCatalog();
+  });
   fetchModels.addEventListener("click", async () => {
     const request = ++catalogRequest;
     fetchModels.disabled = true;
     catalogStatus.textContent = t("加载中…");
     try {
-      const ids = await fetchModelCatalog(url.value, key.value);
+      const current = connection();
+      const ids = await (services.catalog ?? fetchModelCatalog)(
+        current.baseURL,
+        current.apiKey,
+        current.apiKeyOrigin,
+      );
       if (request !== catalogRequest || !root.isConnected) return;
       modelList.replaceChildren();
       for (const id of ["", ...ids]) {
@@ -171,7 +329,7 @@ export function renderPreferences(win: Window, editingID?: string): void {
         option.textContent = id || t("请选择模型");
         modelList.append(option);
       }
-      modelList.value = ids.includes(model.value) ? model.value : "";
+      modelList.value = ids.includes(catalogID) ? catalogID : "";
       modelList.hidden = false;
       catalogStatus.textContent = t(
         "{count} models; save after choosing. Chat/tool support is not guaranteed.",
@@ -179,7 +337,7 @@ export function renderPreferences(win: Window, editingID?: string): void {
       );
     } catch (error) {
       if (request === catalogRequest)
-        catalogStatus.textContent = (error as Error).message;
+        catalogStatus.textContent = t((error as Error).message);
     } finally {
       fetchModels.disabled = false;
     }
@@ -215,7 +373,7 @@ export function renderPreferences(win: Window, editingID?: string): void {
   const updateEffortOptions = () => {
     const capabilities = resolveProviderCapabilities({
       baseURL: url.value,
-      model: model.value,
+      model: model.value.trim(),
       reasoningMode: reasoningMode.value as ModelProfile["reasoningMode"],
       provider: platform.value as ModelProfile["provider"],
     });
@@ -249,12 +407,11 @@ export function renderPreferences(win: Window, editingID?: string): void {
       url.value = preset.baseURL;
       model.value = preset.model;
       name.value = t(preset.label);
-      key.value = "";
       reasoningMode.value = "auto";
       apiStyle.value = "auto";
       reasoning.checked = false;
-      invalidateCatalog();
     }
+    refreshEndpoint(true);
     updateEffortOptions();
   });
   model.placeholder = t("Enter a model ID or Ark deployment ID");
@@ -303,60 +460,111 @@ export function renderPreferences(win: Window, editingID?: string): void {
     String(getPref("semanticArtifactRoot") || ""),
   );
   semanticArtifactRoot.placeholder = t("Default: Zotero profile/zaichat");
-  for (const [label, control] of [
-    [t("聊天显示方式（立即生效）"), displayMode],
-    [t("Profile name"), name],
+  const saveNotice = element(doc, "span", "zaichat-save-notice");
+  saveNotice.setAttribute("role", "status");
+  const markDirty = () => {
+    if (saveNotice.dataset.state === "dirty") return;
+    saveNotice.dataset.state = "dirty";
+    saveNotice.textContent = t("Unsaved changes");
+  };
+  removeKey.addEventListener("click", markDirty);
+  const fieldGrid = (rows: [string, HTMLElement, HTMLElement?][]) => {
+    const grid = element(doc, "div", "zaichat-pref-grid");
+    for (const [label, control, field = control] of rows) {
+      const labelElement = element(doc, "label");
+      labelElement.textContent = label;
+      field.id ||= createID("zaichat-pref");
+      labelElement.setAttribute("for", field.id);
+      if (field !== displayMode) {
+        field.addEventListener("input", markDirty);
+        field.addEventListener("change", markDirty);
+      }
+      if (field.matches('input[type="checkbox"]')) {
+        labelElement.className = "zaichat-pref-check";
+        labelElement.prepend(field);
+        grid.append(labelElement);
+      } else {
+        grid.append(labelElement, control);
+      }
+    }
+    return grid;
+  };
+  const grid = fieldGrid([
     [t("Platform"), platform],
+    [t("Profile name"), name],
     [t("API base URL"), url],
-    [t("API key"), key],
-    [t("Model"), modelControls],
-    [t("API type"), apiStyle],
-    [t("Protocol"), protocol],
-    [t("Streaming"), streaming],
-    [t("Reasoning parameter"), reasoningMode],
-    [t("Enable reasoning"), reasoning],
-    [t("Reasoning effort"), effort],
-    [t("Response / stream idle timeout (seconds)"), requestTimeout],
-    [t("System prompt"), system],
-    [t("Emergency tool-call fuse"), tools],
-    [t("Max attachments"), attachments],
-    [t("Developer diagnostics"), developerDiagnostics],
-    [t("Context budget (characters)"), contextBudget],
-    [t("Evidence budget (characters)"), evidenceBudget],
-    [t("Enable local semantic search"), semanticEnabled],
-    [t("Fetch missing abstracts for semantic indexing"), semanticEnrichAbstracts],
-    [t("Optional model storage directory"), semanticArtifactRoot],
-  ] as Array<[string, HTMLElement]>) {
-    const labelElement = element(doc, "label");
-    labelElement.textContent = label;
-    grid.append(labelElement, control);
-  }
+    [t("API key"), keyControls, key],
+    [t("Request model ID"), modelControls, model],
+  ]);
+  const sections = element(doc, "div", "zaichat-pref-sections");
+  sections.append(
+    preferenceSection(
+      doc,
+      "connection",
+      t("API, tools and reasoning"),
+      fieldGrid([
+        [t("API type"), apiStyle],
+        [t("Protocol"), protocol],
+        [t("Streaming"), streaming],
+        [t("Reasoning parameter"), reasoningMode],
+        [t("Enable reasoning"), reasoning],
+        [t("Reasoning effort"), effort],
+        [t("Response / stream idle timeout (seconds)"), requestTimeout],
+      ]),
+    ),
+    preferenceSection(
+      doc,
+      "chat",
+      t("Chat and limits"),
+      fieldGrid([
+        [t("聊天显示方式（立即生效）"), displayMode],
+        [t("System prompt"), system],
+        [t("Emergency tool-call fuse"), tools],
+        [t("Max attachments"), attachments],
+        [t("Developer diagnostics"), developerDiagnostics],
+        [t("Context budget (characters)"), contextBudget],
+        [t("Evidence budget (characters)"), evidenceBudget],
+      ]),
+    ),
+    preferenceSection(
+      doc,
+      "search",
+      t("Semantic search settings"),
+      fieldGrid([
+        [t("Enable local semantic search"), semanticEnabled],
+        [t("Fetch missing abstracts for semantic indexing"), semanticEnrichAbstracts],
+        [t("Optional model storage directory"), semanticArtifactRoot],
+      ]),
+    ),
+  );
   const disclosure = element(doc, "p", "zaichat-muted");
   disclosure.textContent = t(
     "The API key is stored in Zotero preferences and is not protected by an operating-system keychain. Queries, selected context, candidate metadata, and bounded snippets are sent only to the configured model service. Complete attachments and the Zotero database are never uploaded wholesale.",
   );
   const save = element(doc, "button") as HTMLButtonElement;
   save.id = "zaichat-pref-save";
-  save.textContent = t("Save model profile");
+  save.textContent = t("Save settings");
+  const connectionProfile = (): ModelProfile => ({
+    ...profile,
+    displayName: name.value,
+    provider: platform.value as ModelProfile["provider"],
+    apiStyle: apiStyle.value as ModelProfile["apiStyle"],
+    ...connection(),
+    model: model.value.trim(),
+    protocol: protocol.value as ModelProfile["protocol"],
+    streaming: streaming.checked,
+    reasoningMode: reasoningMode.value as ModelProfile["reasoningMode"],
+    reasoningEnabled: reasoning.checked,
+    reasoningEffort: effort.value as ModelProfile["reasoningEffort"],
+    timeoutMs: Math.max(
+      5000,
+      Math.min(600000, Number(requestTimeout.value) * 1000 || 45000),
+    ),
+  });
   save.addEventListener("click", () => {
     try {
       const updated = {
-        ...profile,
-        displayName: name.value,
-        provider: platform.value as ModelProfile["provider"],
-        apiStyle: apiStyle.value as ModelProfile["apiStyle"],
-        baseURL: url.value,
-        apiKey: key.value,
-        model: model.value,
-        protocol: protocol.value as any,
-        streaming: streaming.checked,
-        reasoningMode: reasoningMode.value as ModelProfile["reasoningMode"],
-        reasoningEnabled: reasoning.checked,
-        reasoningEffort: effort.value as ModelProfile["reasoningEffort"],
-        timeoutMs: Math.max(
-          5000,
-          Math.min(600000, Number(requestTimeout.value) * 1000 || 45000),
-        ),
+        ...connectionProfile(),
         contextBudgetChars: Math.max(
           10000,
           Math.min(500000, Number(contextBudget.value) || 100000),
@@ -372,11 +580,16 @@ export function renderPreferences(win: Window, editingID?: string): void {
           .concat(updated),
       );
       if (
-        !readModelProfiles().some(
+        !readEditableModelProfiles().some(
           (entry) => entry.id === getPref("defaultModelProfileID"),
         )
       )
         setPref("defaultModelProfileID", updated.id);
+      savedKey = updated.apiKey;
+      refreshLabels();
+      hadKey = Boolean(savedKey);
+      key.value = "";
+      updateKeyControls();
       defaultProfile.disabled = updated.id === getPref("defaultModelProfileID");
       defaultProfile.textContent = t(
         defaultProfile.disabled ? "Default profile" : "Set as default",
@@ -399,53 +612,128 @@ export function renderPreferences(win: Window, editingID?: string): void {
         ).catch((error: unknown) =>
           Zotero.logError(error instanceof Error ? error : new Error(String(error))),
         );
-      win.alert(t("ZaiChat settings saved."));
+      saveNotice.dataset.state = "saved";
+      saveNotice.textContent = t("ZaiChat settings saved.");
     } catch (error) {
-      win.alert(error instanceof Error ? error.message : t("设置保存失败。"));
+      saveNotice.dataset.state = "dirty";
+      saveNotice.textContent = t("Unsaved changes");
+      win.alert(error instanceof Error ? t(error.message) : t("设置保存失败。"));
     }
   });
-  const test = element(doc, "button") as HTMLButtonElement;
-  test.id = "zaichat-pref-test";
-  test.textContent = t("Test connection");
-  const status = element(doc, "span", "zaichat-pref-test-status");
+  for (const field of [apiStyle, protocol, streaming, reasoningMode, reasoning, effort])
+    field.addEventListener("change", invalidateTest);
+  for (const field of [model, requestTimeout])
+    field.addEventListener("input", invalidateTest);
   test.addEventListener("click", async () => {
-    test.disabled = true;
-    status.classList.remove("zaichat-error");
-    status.textContent = t("Testing…");
+    if (activeProbes.has(doc)) {
+      invalidateTest();
+      status.textContent = t("Test cancelled.");
+      return;
+    }
+    invalidateTest();
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    const finish = () => {
+      if (activeProbes.get(doc) !== controller) return;
+      activeProbes.delete(doc);
+      win.removeEventListener("unload", cancel);
+      test.textContent = t("Test connection");
+    };
+    activeProbes.set(doc, controller);
+    controller.signal.addEventListener("abort", finish, { once: true });
+    win.addEventListener("unload", cancel, { once: true });
+    test.textContent = t("Cancel test");
     try {
-      const result = await testModelConnection(
-        {
-          ...profile,
-          provider: platform.value as ModelProfile["provider"],
-          apiStyle: apiStyle.value as ModelProfile["apiStyle"],
-          baseURL: url.value.trim().replace(/\/+$/, ""),
-          apiKey: key.value.trim(),
-          model: model.value.trim(),
-          streaming: streaming.checked,
-          protocol: protocol.value as ModelProfile["protocol"],
-          reasoningMode: reasoningMode.value as ModelProfile["reasoningMode"],
-          reasoningEnabled: reasoning.checked,
-          reasoningEffort: effort.value as ModelProfile["reasoningEffort"],
-        },
-        win,
-      );
-      status.textContent = result;
+      const current = connectionProfile();
+      if (!current.baseURL || !current.model)
+        throw new Error("Enter an API base URL and model first.");
+      if (!current.apiKey && !isLocalURL(new URL(current.baseURL)))
+        throw new Error("Enter an API key first.");
+      (Zotero as any).ZaiChat?.data?.manager?.clearCapability?.(current.id);
+      const show = (checks: ProviderProbeCheck[], step?: string) => {
+        if (controller.signal.aborted || !status.isConnected) return;
+        const heading = element(doc, "strong");
+        heading.textContent = current.model;
+        const mode = element(doc, "div", "zaichat-probe-mode");
+        for (const label of [
+          resolveAPIStyle(current) === "responses" ? "Responses" : "Chat Completions",
+          t(current.streaming ? "Streaming requested" : "Non-streaming"),
+          t(
+            current.protocol === "json-actions"
+              ? "Strict JSON actions"
+              : "Native tools",
+          ),
+        ]) {
+          const part = element(doc, "span");
+          part.textContent = label;
+          mode.append(part);
+        }
+        status.replaceChildren(heading, mode);
+        for (const check of checks) {
+          const row = element(doc, "div", "zaichat-probe-row");
+          const badge = element(doc, "strong");
+          badge.dataset.status = check.status;
+          badge.textContent = t(check.status);
+          const body = element(doc, "span");
+          body.textContent =
+            t(check.name) + (check.detail ? " · " + t(check.detail) : "");
+          row.append(badge, body);
+          status.append(row);
+        }
+        const note = element(doc, "div");
+        if (step) note.textContent = t("Testing…") + " " + t(step);
+        else if (checks.some((c) => c.name === "API" && c.status === "FAIL"))
+          note.textContent = t("Check the endpoint, access and request model ID.");
+        else if (
+          current.protocol !== "json-actions" &&
+          checks.some(
+            (c) =>
+              ["Tool calls", "Tool round-trip"].includes(c.name) && c.status === "FAIL",
+          )
+        )
+          note.textContent = t(
+            "For services without native tools, select Strict JSON actions and test again.",
+          );
+        if (note.textContent) status.append(note);
+      };
+      const checks = await (services.probe ?? probeProviderCapabilities)(current, {
+        signal: controller.signal,
+        onProgress: (step, completed) => show(completed, step),
+      });
+      show(checks);
     } catch (error) {
+      if (controller.signal.aborted) return;
       status.classList.add("zaichat-error");
       status.textContent =
-        error instanceof Error ? error.message : t("Connection test failed.");
+        error instanceof Error ? t(error.message) : t("Connection test failed.");
     } finally {
-      test.disabled = false;
+      finish();
     }
   });
-  const actions = element(doc, "div", "zaichat-pref-actions");
-  actions.append(save, test, status);
-  const semantic = renderSemanticControls(win);
-  root.append(profileControls, grid, disclosure, actions, semantic);
+  const actions = element(doc, "div", "zaichat-pref-actions zaichat-settings-actions");
+  actions.append(save, test, saveNotice);
+  const semantic = renderSemanticControls(win, t);
+  root.append(profileControls, grid, sections, disclosure, actions, status, semantic);
 }
 
-function renderSemanticControls(win: Window): HTMLElement {
-  const t = hostMenuText();
+function preferenceSection(
+  doc: Document,
+  id: string,
+  label: string,
+  ...children: HTMLElement[]
+) {
+  const section = element(doc, "details", "zaichat-pref-section");
+  section.id = "zaichat-pref-section-" + id;
+  const summary = element(doc, "summary");
+  summary.textContent = label;
+  section.append(summary, ...children);
+  return section;
+}
+
+function renderSemanticControls(
+  win: Window,
+  t: ReturnType<typeof hostMenuText>,
+): HTMLElement {
   const doc = win.document;
   const section = element(doc, "section", "zaichat-semantic-settings");
   const heading = element(doc, "h2");
@@ -528,8 +816,13 @@ function renderSemanticControls(win: Window): HTMLElement {
   );
   section.append(
     heading,
-    distributionNotice,
-    renderSemanticModelControls(win),
+    preferenceSection(
+      doc,
+      "deployment",
+      t("Model deployment"),
+      distributionNotice,
+      renderSemanticModelControls(win),
+    ),
     status,
     actions,
     note,
@@ -572,23 +865,6 @@ function formatBytes(value: number): string {
     Math.floor(Math.log(value) / Math.log(1024)),
   );
   return `${(value / 1024 ** index).toFixed(index ? 1 : 0)} ${units[index]}`;
-}
-
-async function testModelConnection(
-  profile: ModelProfile,
-  _win: Window,
-): Promise<string> {
-  const t = hostMenuText();
-  if (!profile.baseURL || !profile.model)
-    throw new Error(t("Enter an API base URL and model first."));
-  if (!profile.apiKey) throw new Error(t("Enter an API key first."));
-  const checks = await probeProviderCapabilities(profile);
-  return checks
-    .map(
-      (check) =>
-        `${t(check.name)}：${t(check.status)}${check.detail ? ` — ${t(check.detail)}` : ""}`,
-    )
-    .join("\n");
 }
 
 function element(doc: Document, tag: string, className?: string): HTMLElement {

@@ -384,12 +384,24 @@ describe("ZaiChat startup", function () {
         '[role="dialog"][aria-label="' + t("切换模型") + '"]',
       );
       if (!dialog) throw new Error("Model picker is missing");
-      for (const label of [
-        "模型",
-        "思考强度",
-        "Saved model profiles",
-        "Reasoning parameter",
-      ])
+      // Before fetching a catalog the actual ID is editable without a duplicate dropdown.
+      const requestID = dialog.querySelector<HTMLInputElement>(
+        'input[aria-label="' + t("手动模型名称") + '"]',
+      );
+      if (
+        !requestID ||
+        requestID.disabled ||
+        requestID.readOnly ||
+        requestID.value !== profile.model
+      )
+        throw new Error("Saved request model ID is missing or not editable");
+      if (
+        dialog.querySelector(
+          '[role="combobox"][aria-label="' + t("Provider model list") + '"]',
+        )
+      )
+        throw new Error("Unexpected unrequested provider catalog");
+      for (const label of ["思考强度", "Saved model profiles", "Reasoning parameter"])
         if (!dialog.querySelector('[role="combobox"][aria-label="' + t(label) + '"]'))
           throw new Error("Model picker control is missing: " + label);
       const effort = dialog.querySelector(

@@ -1,4 +1,6 @@
 import { AgentRunner } from "../agent/agentRunner";
+import { detectProvider } from "../agent/providerPresets";
+import { modelConnection, isLocalURL } from "../agent/modelEndpoint";
 import { ConversationRepository } from "./conversationRepository";
 import { AvailableContext, ContextManager } from "./contextManager";
 import {
@@ -12,6 +14,7 @@ import {
   ContextEnvelope,
   PendingUserQuestion,
   QueuedChatMessage,
+  SearchScope,
   ZoteroObjectRef,
 } from "./types";
 import { createID, nowISO } from "../utils/ids";
@@ -25,6 +28,8 @@ import { cloneJSON } from "../utils/clone";
 import { applySearchScope, captureSearchScope } from "../host/searchScope";
 
 export interface ChatSnapshot {
+  pendingConversationIDs?: string[];
+  writing?: boolean;
   runningConversationID?: string;
   question?: PendingUserQuestion;
   queuedMessages: QueuedChatMessage[];
@@ -38,20 +43,44 @@ export interface ChatSnapshot {
   status: string;
 }
 
+function validateChatProfile(profile: ModelProfile) {
+  const connection = modelConnection(profile);
+  if (
+    !connection.apiKey &&
+    !isLocalURL(new URL(connection.baseURL)) &&
+    (detectProvider(profile) !== "custom" ||
+      detectProvider({ baseURL: connection.baseURL }) !== "custom")
+  )
+    throw new Error("Enter an API key first.");
+}
+
+interface ConversationState {
+  pendingBatch?: PendingWriteBatch;
+  writing?: boolean;
+  operations: WriteOperationRecord[];
+  queuePaused?: boolean;
+  status?: string;
+}
+
 export class ChatManager {
   private listeners = new Set<() => void>();
   private snapshot?: ChatSnapshot;
   private activeID?: string;
   private running = false;
-  private savingNote = false;
   private preparing = false;
+  private profileRevision = 0;
   private streamingText = "";
-  private pendingBatch?: PendingWriteBatch;
-  private operations: WriteOperationRecord[] = [];
-  private status = "Ready";
+  private readonly states = new Map<string, ConversationState>();
+  private state(id: string): ConversationState {
+    let state = this.states.get(id);
+    if (!state) {
+      state = { operations: [] };
+      this.states.set(id, state);
+    }
+    return state;
+  }
   private runningConversation?: ChatConversation;
   private question?: PendingUserQuestion;
-  private queuePaused = false;
   private queuedRuntime = new Map<
     string,
     {
@@ -76,8 +105,6 @@ export class ChatManager {
     const first = this.repository.list()[0];
     this.activeID = first?.id;
     if (!this.activeID) this.activeID = this.repository.create().id;
-    const run = this.repository.get(this.activeID)?.lastRun;
-    this.status = run ? finalRunStatus(run) : "Ready";
     this.emit();
   }
   subscribe(listener: () => void): () => void {
@@ -92,7 +119,39 @@ export class ChatManager {
     return this.snapshot;
   };
   getServerSnapshot = this.getSnapshot;
-  settingsChanged(): void {
+  private ensureCurrentProfile(revision: number) {
+    if (revision !== this.profileRevision)
+      throw new Error("Model settings changed. Review the destination and try again.");
+  }
+  getCachedProtocol(profile: ModelProfile) {
+    return this.agentRunner.getCachedProtocol?.(profile);
+  }
+  clearCapability(id: string) {
+    this.agentRunner.clearCapability?.(id);
+    this.emit();
+  }
+  settingsChanged(profiles?: (ModelProfile | undefined)[]): void {
+    if (profiles) this.profileRevision++;
+    if (profiles && this.queuedRuntime.size) {
+      for (const { id } of this.repository.list()) {
+        for (const queued of this.repository.get(id)?.queuedMessages || []) {
+          const runtime = this.queuedRuntime.get(queued.id);
+          if (!runtime) continue;
+          const saved = profiles.find((p) => p?.id === runtime.profile.id);
+          const old = runtime.profile;
+          if (
+            !saved ||
+            saved.baseURL !== old.baseURL ||
+            saved.apiKey !== old.apiKey ||
+            saved.model !== old.model
+          ) {
+            // Do not reuse a revoked credential or reroute queued context on save.
+            runtime.profile.apiKey = "";
+            this.state(id).queuePaused = true;
+          }
+        }
+      }
+    }
     this.emit();
   }
   availableContext(win: _ZoteroTypes.MainWindow): AvailableContext[] {
@@ -107,9 +166,10 @@ export class ChatManager {
     this.emit();
   }
   useAnswerPapers(messageID: string, sourceIDs: string[]): void {
-    if (this.running || this.preparing || this.pendingBatch || this.savingNote)
-      throw new Error("请等待任务或写入完成，再切换检索范围。");
     const conversation = this.active();
+    const state = this.state(conversation.id);
+    if (this.running || this.preparing || state.pendingBatch || state.writing)
+      throw new Error("请等待任务或写入完成，再切换检索范围。");
     const message = conversation.messages.find(
       (m) => m.id === messageID && m.role === "assistant",
     );
@@ -140,28 +200,20 @@ export class ChatManager {
   }
   private buildContext(
     selected: AvailableContext[],
+    scope: SearchScope | undefined,
   ): ContextEnvelope | Promise<ContextEnvelope> {
     const context = this.contextManager.build(selected);
-    context.refs.searchScope = this.active().searchScope;
+    context.refs.searchScope = scope;
     return context.refs.searchScope ? applySearchScope(context) : context;
   }
   selectConversation(id: string): void {
     if (this.repository.get(id)) {
       this.activeID = id;
-      if (!this.running) {
-        this.streamingText = "";
-        const run = this.repository.get(id)?.lastRun;
-        this.status = run ? finalRunStatus(run) : "Ready";
-      }
       this.emit();
     }
   }
   newConversation(): void {
     this.activeID = this.repository.create().id;
-    if (!this.running) {
-      this.streamingText = "";
-      this.status = "Ready";
-    }
     this.emit();
   }
   renameActive(title: string): void {
@@ -188,11 +240,12 @@ export class ChatManager {
   async deleteConversation(id: string): Promise<void> {
     if (this.runningConversation?.id === id)
       throw new Error("Stop the running conversation before deleting it");
+    this.assertNoWrite(id);
     for (const queued of this.repository.get(id)?.queuedMessages || [])
       this.queuedRuntime.delete(queued.id);
-    const deletingActive = this.activeID === id;
     await this.repository.delete(id);
-    if (deletingActive)
+    this.states.delete(id);
+    if (this.activeID === id)
       this.activeID = this.repository.list()[0]?.id || this.repository.create().id;
     this.emit();
   }
@@ -213,6 +266,7 @@ export class ChatManager {
     limits: RunLimits,
     mode: "steer" | "queue" = "steer",
     quickTask?: QuickTaskID,
+    onAccepted?: () => void,
   ): Promise<void> {
     if (!text.trim()) return;
     if (!this.running)
@@ -225,10 +279,23 @@ export class ChatManager {
         undefined,
         undefined,
         quickTask,
+        onAccepted,
       );
-    const conversation = this.active();
-    const built = this.buildContext(selected);
+    validateChatProfile(profile);
+    const revision = this.profileRevision;
+    const owner = this.active();
+    this.assertNoWrite(owner.id);
+    const running = this.runningCompletion;
+    const steering = mode === "steer" && this.runningConversation?.id === owner.id;
+    const built = this.buildContext(selected, owner.searchScope);
     const context = built instanceof Promise ? await built : built;
+    this.ensureCurrentProfile(revision);
+    if (this.activeID !== owner.id || !this.repository.get(owner.id))
+      throw new Error("Conversation changed while preparing scope");
+    const conversation = this.active();
+    this.assertNoWrite(owner.id);
+    if (steering && this.runningCompletion !== running)
+      throw new Error("The current task changed. Please resend your guidance.");
     if (!this.running)
       return this.send(
         text,
@@ -239,8 +306,9 @@ export class ChatManager {
         context,
         conversation.id,
         quickTask,
+        onAccepted,
       );
-    if (mode === "steer" && this.runningConversation?.id === conversation.id) {
+    if (steering) {
       const message: StoredMessage = {
         id: createID("msg"),
         role: "user",
@@ -258,7 +326,8 @@ export class ChatManager {
       });
       conversation.messages.push(message);
       this.repository.update(conversation);
-      this.status = "Guidance pending";
+      this.state(conversation.id).status = "Guidance pending";
+      onAccepted?.();
       this.emit();
       return;
     }
@@ -288,6 +357,7 @@ export class ChatManager {
       limits: { ...limits },
     });
     this.repository.update(conversation);
+    onAccepted?.();
     this.emit();
   }
 
@@ -304,6 +374,7 @@ export class ChatManager {
 
   removeQueued(id: string): void {
     const conversation = this.active();
+    if (!conversation.queuedMessages?.some((entry) => entry.id === id)) return;
     conversation.queuedMessages = (conversation.queuedMessages || []).filter(
       (entry) => entry.id !== id,
     );
@@ -317,32 +388,56 @@ export class ChatManager {
     systemPrompt: string,
     limits: RunLimits,
   ): Promise<void> {
-    if (this.pendingBatch) throw new Error("Resolve the pending write approval first");
     const conversation = this.active();
-    for (const queued of conversation.queuedMessages || []) {
-      if (!this.queuedRuntime.has(queued.id)) {
-        if (queued.contextRefs.hasEphemeralSelection)
+    validateChatProfile(profile);
+    this.assertNoWrite(conversation.id);
+    if (this.running || this.preparing) throw new Error("Another Agent run is active");
+    const pending = conversation.queuedMessages || [];
+    if (!pending.length) return;
+    const revision = this.profileRevision;
+    const contexts = new Map<string, ContextEnvelope>();
+    this.preparing = true;
+    try {
+      for (const queued of pending) {
+        const previous = this.queuedRuntime.get(queued.id);
+        if (
+          queued.contextRefs.hasEphemeralSelection &&
+          !previous?.context.ephemeralSelection
+        )
           throw new Error(
             "Reader selection was not saved. Reattach it before resending this queued message",
           );
-        this.queuedRuntime.set(queued.id, {
-          context: await applySearchScope({ refs: queued.contextRefs }),
-          profile: { ...profile },
-          systemPrompt,
-          limits,
-        });
+        contexts.set(
+          queued.id,
+          await applySearchScope({
+            refs: queued.contextRefs,
+            ephemeralSelection: previous?.context.ephemeralSelection,
+          }),
+        );
       }
-      const runtime = this.queuedRuntime.get(queued.id)!;
+    } finally {
+      this.preparing = false;
+    }
+    this.ensureCurrentProfile(revision);
+    const latest = this.repository.get(conversation.id);
+    if (
+      !latest ||
+      latest.id !== this.activeID ||
+      JSON.stringify(latest.queuedMessages) !== JSON.stringify(pending)
+    )
+      throw new Error("Queue changed. Review the messages before resuming.");
+    this.assertNoWrite(latest.id);
+    for (const queued of latest.queuedMessages || []) {
       this.queuedRuntime.set(queued.id, {
-        ...runtime,
+        context: contexts.get(queued.id)!,
         profile: { ...profile },
         systemPrompt,
         limits: { ...limits },
       });
       queued.needsReview = false;
     }
-    this.queuePaused = false;
-    this.repository.update(conversation);
+    this.state(latest.id).queuePaused = false;
+    this.repository.update(latest);
     this.emit();
     await this.drainQueue();
   }
@@ -390,7 +485,7 @@ export class ChatManager {
       await this.searchLearning.recordIrrelevant(query, source.label);
     }
     this.repository.update(conversation);
-    this.status = relevant
+    this.state(conversation.id).status = relevant
       ? "Saved relevant result for future similar searches"
       : "Saved irrelevant result to reduce future topic drift";
     this.emit();
@@ -409,13 +504,19 @@ export class ChatManager {
     preparedContext?: ContextEnvelope,
     conversationID?: string,
     quickTask?: QuickTaskID,
+    onAccepted?: () => void,
   ): Promise<void> {
     if (this.running || this.preparing) throw new Error("Another Agent run is active");
-    const conversation = conversationID
+    validateChatProfile(profile);
+    const initial = conversationID
       ? this.repository.get(conversationID)
       : this.active();
-    if (!conversation) throw new Error("Conversation is unavailable");
-    const built = preparedContext || this.buildContext(selectedContext);
+    if (!initial) throw new Error("Conversation is unavailable");
+    this.assertNoWrite(initial.id);
+    const state = this.state(initial.id);
+    const revision = this.profileRevision;
+    const built =
+      preparedContext || this.buildContext(selectedContext, initial.searchScope);
     this.preparing = true;
     let context: ContextEnvelope;
     try {
@@ -423,7 +524,9 @@ export class ChatManager {
     } finally {
       this.preparing = false;
     }
-    if (!conversationID && this.activeID !== conversation.id)
+    this.ensureCurrentProfile(revision);
+    const conversation = this.repository.get(initial.id);
+    if (!conversation || (!conversationID && this.activeID !== conversation.id))
       throw new Error(
         "Conversation changed while preparing scope; resend in the intended conversation",
       );
@@ -437,10 +540,6 @@ export class ChatManager {
       contextRefs: cloneJSON(context.refs),
     };
     if (!user.displayText) return;
-    if (this.pendingBatch) {
-      this.writeExecutor.reject(this.pendingBatch);
-      this.pendingBatch = undefined;
-    }
     conversation.messages.push(user);
     if (conversation.messages.length === 1 && conversation.title === "New chat")
       conversation.title = user.displayText.slice(0, 60);
@@ -451,10 +550,11 @@ export class ChatManager {
       finishRunning = resolve;
     });
     this.streamingText = "";
-    this.status = "Agent is running";
+    state.status = "Agent is running";
     this.repository.update(conversation);
-    this.emit();
     try {
+      onAccepted?.();
+      this.emit();
       const result = await this.agentRunner.run(
         conversation.id,
         conversation.messages
@@ -477,7 +577,7 @@ export class ChatManager {
           },
           onQuestion: (question) => {
             this.question = question;
-            this.status = question ? "Waiting for your reply" : "Agent is running";
+            state.status = question ? "Waiting for your reply" : "Agent is running";
             if (
               question &&
               !conversation.messages.some(
@@ -528,12 +628,14 @@ export class ChatManager {
                   },
                 });
               }
-            this.status = event.summary;
+            state.status = event.summary;
             this.emit();
           },
           onApproval: (batch) => {
-            this.pendingBatch = batch;
-            this.status = "Waiting for write approval";
+            if (batch.conversationID !== conversation.id || state.pendingBatch)
+              throw new Error("Write approval does not match the running conversation");
+            state.pendingBatch = batch;
+            state.status = "Waiting for write approval";
             this.emit();
           },
         },
@@ -561,11 +663,11 @@ export class ChatManager {
           error: result.run.status === "failed",
         });
       conversation.lastRun = result.run;
-      if (result.run.status !== "completed") this.queuePaused = true;
-      this.status = finalRunStatus(result.run);
+      if (result.run.status !== "completed") state.queuePaused = true;
+      state.status = finalRunStatus(result.run);
     } catch (error) {
-      this.queuePaused = true;
-      this.status = error instanceof Error ? error.message : String(error);
+      state.queuePaused = true;
+      state.status = error instanceof Error ? error.message : String(error);
       throw error;
     } finally {
       for (const message of conversation.messages)
@@ -583,9 +685,13 @@ export class ChatManager {
   }
 
   private async drainQueue(): Promise<void> {
-    if (this.running || this.queuePaused || this.pendingBatch) return;
+    if (this.running || this.preparing) return;
     const next = this.repository
       .list()
+      .filter(({ id }) => {
+        const state = this.states.get(id);
+        return !state?.queuePaused && !state?.pendingBatch && !state?.writing;
+      })
       .flatMap((entry) =>
         (this.repository.get(entry.id)?.queuedMessages || []).map((message) => ({
           message,
@@ -619,7 +725,8 @@ export class ChatManager {
   }
 
   stop(): void {
-    this.queuePaused = true;
+    if (!this.runningConversation) return;
+    this.state(this.runningConversation.id).queuePaused = true;
     this.agentRunner.cancel();
   }
   async editAndRerun(
@@ -633,36 +740,70 @@ export class ChatManager {
       maxAttachments: number;
       developerDiagnostics?: boolean;
     },
+    onAccepted?: () => void,
   ): Promise<void> {
-    const runningCompletion = this.runningCompletion;
-    this.stop();
-    await runningCompletion;
+    const owner = this.active();
+    validateChatProfile(profile);
+    const revision = this.profileRevision;
+    if (
+      !text.trim() ||
+      !owner.messages.some((m) => m.id === messageID && m.role === "user")
+    )
+      throw new Error("The original question is unavailable");
+    this.assertNoWrite(owner.id);
+    if (this.preparing || (this.running && this.runningConversation?.id !== owner.id))
+      throw new Error("Another Agent run is active");
+    if (this.running) {
+      const completion = this.runningCompletion;
+      this.stop();
+      await completion;
+    }
+    if (this.activeID !== owner.id || this.preparing || this.running)
+      throw new Error("Conversation changed while preparing scope");
     const conversation = this.active();
     const index = conversation.messages.findIndex(
       (message) => message.id === messageID && message.role === "user",
     );
-    if (index < 0) return;
-    const built = this.buildContext(selectedContext);
-    const context = built instanceof Promise ? await built : built;
-    if (this.activeID !== conversation.id)
-      throw new Error("Conversation changed while preparing scope");
+    if (index < 0) throw new Error("The original question is unavailable");
     const original = conversation.messages[index];
+    // Revalidate the original scope. Never silently widen a deleted collection
+    // or reattach an earlier reader selection to a new provider request.
+    const scope = original.contextRefs
+      ? original.contextRefs.searchScope
+      : conversation.searchScope;
+    const built = this.buildContext(selectedContext, scope);
+    this.preparing = true;
+    let context: ContextEnvelope;
+    try {
+      context = built instanceof Promise ? await built : built;
+    } finally {
+      this.preparing = false;
+    }
+    this.ensureCurrentProfile(revision);
+    if (this.activeID !== owner.id || !this.repository.get(owner.id))
+      throw new Error("Conversation changed while preparing scope");
+    this.assertNoWrite(owner.id);
     const prior = userView(original);
     const updatedText = text === original.displayText ? prior.displayText : text;
-    if (index === 0 && conversation.title === original.displayText.slice(0, 60))
-      conversation.title = updatedText.trim().slice(0, 60);
-    conversation.messages = conversation.messages.slice(0, index);
-    this.pendingBatch = undefined;
-    this.repository.update(conversation);
+    const branch = this.repository.create(updatedText.trim().slice(0, 60));
+    branch.branchOf = { conversationID: owner.id, messageID };
+    branch.messages = conversation.messages.slice(0, index).map((message) => ({
+      ...message,
+      id: createID("msg"),
+    }));
+    branch.searchScope = scope;
+    this.repository.update(branch);
+    this.activeID = branch.id;
     await this.send(
       updatedText,
-      selectedContext,
+      [],
       profile,
       systemPrompt,
       limits,
       context,
-      undefined,
+      branch.id,
       prior.quickTask,
+      onAccepted,
     );
   }
   async regenerate(
@@ -678,7 +819,11 @@ export class ChatManager {
     const conversation = this.active();
     const lastUser = [...conversation.messages]
       .reverse()
-      .find((message) => message.role === "user");
+      .find(
+        (message) =>
+          message.role === "user" &&
+          (!message.delivery || message.delivery === "applied"),
+      );
     if (lastUser)
       await this.editAndRerun(
         lastUser.id,
@@ -722,9 +867,10 @@ export class ChatManager {
     target: ZoteroObjectRef,
     includeCoverage = false,
   ): Promise<void> {
-    if (this.running || this.preparing || this.pendingBatch || this.savingNote)
+    if (this.running || this.preparing)
       throw new Error("请等待任务或写入完成，再保存笔记。");
     const conversation = this.active();
+    this.assertNoWrite(conversation.id);
     const message = conversation.messages.find(
       (entry) => entry.id === messageID && entry.role === "assistant",
     );
@@ -745,36 +891,90 @@ export class ChatManager {
         },
       ],
     };
-    this.savingNote = true;
+    const state = this.state(conversation.id);
+    state.writing = true;
+    this.emit();
     try {
-      this.operations.push(await this.writeExecutor.execute(batch));
-      this.status = "Answer saved as note";
-      this.emit();
+      state.operations.push(await this.writeExecutor.execute(batch));
+      state.status = "Answer saved as note";
     } finally {
-      this.savingNote = false;
+      state.writing = false;
+      this.emit();
     }
   }
-  async approve(selectedIDs?: string[]): Promise<void> {
-    if (!this.pendingBatch) return;
-    const record = await this.writeExecutor.execute(this.pendingBatch, selectedIDs);
-    this.operations.push(record);
-    this.pendingBatch = undefined;
-    this.status = "Write batch executed";
-    this.emit();
+  private assertNoWrite(id: string): void {
+    const state = this.states.get(id);
+    if (state?.pendingBatch)
+      throw new Error("Resolve the pending write approval first");
+    if (state?.writing) throw new Error("A write is in progress");
   }
-  reject(): void {
-    if (!this.pendingBatch) return;
-    this.writeExecutor.reject(this.pendingBatch);
-    this.pendingBatch = undefined;
-    this.status = "Write batch rejected";
+  private checkedBatch(batchID?: string): PendingWriteBatch {
+    const state = this.state(this.active().id);
+    const batch = state.pendingBatch;
+    if (
+      !batch ||
+      batch.conversationID !== this.activeID ||
+      (batchID !== undefined && batch.id !== batchID) ||
+      state.writing ||
+      this.runningConversation?.id === this.activeID
+    )
+      throw new Error("This approval is no longer available");
+    return batch;
+  }
+  private settleBatch(batch: PendingWriteBatch, status: string): void {
+    const state = this.state(batch.conversationID);
+    state.pendingBatch = undefined;
+    state.status = status;
+    const owner = this.repository.get(batch.conversationID);
+    if (
+      owner?.lastRun?.status === "waiting-approval" &&
+      owner.lastRun.pendingBatchID === batch.id
+    ) {
+      owner.lastRun = {
+        ...owner.lastRun,
+        status: "completed",
+        pendingBatchID: undefined,
+        finishedAt: nowISO(),
+      };
+      this.repository.update(owner);
+    }
+  }
+  async approve(selectedIDs?: string[], batchID?: string): Promise<void> {
+    const batch = this.checkedBatch(batchID);
+    const state = this.state(batch.conversationID);
+    state.writing = true;
+    this.emit();
+    try {
+      const record = await this.writeExecutor.execute(batch, selectedIDs);
+      state.operations.push(record);
+      this.settleBatch(batch, "Write batch executed");
+    } finally {
+      state.writing = false;
+      this.emit();
+    }
+  }
+  reject(batchID?: string): void {
+    const batch = this.checkedBatch(batchID);
+    this.writeExecutor.reject(batch);
+    this.settleBatch(batch, "Write batch rejected");
     this.emit();
   }
   async undo(recordID: string): Promise<void> {
-    const record = this.operations.find((entry) => entry.id === recordID);
-    if (!record) return;
-    await this.writeExecutor.undo(record);
-    this.status = "Write batch undone";
+    const owner = this.active();
+    this.assertNoWrite(owner.id);
+    const state = this.state(owner.id);
+    const record = state.operations.find((entry) => entry.id === recordID);
+    if (!record || record.status !== "executed")
+      throw new Error("Operation cannot be undone");
+    state.writing = true;
     this.emit();
+    try {
+      await this.writeExecutor.undo(record);
+      state.status = "Write batch undone";
+    } finally {
+      state.writing = false;
+      this.emit();
+    }
   }
   async flush(): Promise<void> {
     await this.runningCompletion;
@@ -796,22 +996,27 @@ export class ChatManager {
   }
 
   private buildSnapshot(): ChatSnapshot {
+    const active = this.activeID ? this.repository.get(this.activeID) : undefined;
+    const state = active && this.states.get(active.id);
     return {
       runningConversationID: this.runningConversation?.id,
       question:
         this.runningConversation?.id === this.activeID ? this.question : undefined,
-      queuedMessages: this.activeID
-        ? this.repository.get(this.activeID)?.queuedMessages || []
-        : [],
-      queuePaused: this.queuePaused,
+      queuedMessages: active?.queuedMessages || [],
+      queuePaused: Boolean(state?.queuePaused),
       conversations: this.repository.list(),
-      active: this.activeID ? this.repository.get(this.activeID) : undefined,
+      active,
       running: this.running,
       streamingText:
         this.runningConversation?.id === this.activeID ? this.streamingText : "",
-      pendingBatch: this.pendingBatch,
-      operations: [...this.operations],
-      status: this.status,
+      pendingConversationIDs: [...this.states]
+        .filter(([, s]) => s.pendingBatch)
+        .map(([id]) => id),
+      writing: Boolean(state?.writing),
+      pendingBatch: state?.pendingBatch,
+      operations: [...(state?.operations || [])],
+      status:
+        state?.status ?? (active?.lastRun ? finalRunStatus(active.lastRun) : "Ready"),
     };
   }
 }

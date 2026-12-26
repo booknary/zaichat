@@ -6,6 +6,7 @@ import {
   resolveProviderCapabilities,
 } from "../agent/providerCapabilities";
 import { useMenuText } from "./menuLocale";
+import { handleDialogKey } from "./dialogKeyboard";
 import type { ModelSelection } from "./ModelPicker";
 
 export function QuickSwitch({
@@ -31,6 +32,12 @@ export function QuickSwitch({
   const root = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const capabilities = resolveProviderCapabilities(profile);
+  const effortLabel = (entry: ModelProfile) => {
+    const level = reasoningLabel(entry);
+    return ["low", "medium", "high", "max"].includes(level)
+      ? t("Reasoning effort") + " · " + t(level)
+      : t(level);
+  };
   const groups = new Map<string, ModelProfile[]>();
   for (const entry of profiles) {
     const platform = detectProvider(entry);
@@ -79,42 +86,47 @@ export function QuickSwitch({
         if (e.target === e.currentTarget) close();
       }}
       onKeyDown={(event) => {
-        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-        if (event.key === "Escape") {
-          event.stopPropagation();
-          close();
-        }
-        const controls = [
-          ...root.current!.querySelectorAll<HTMLElement>("button:not(:disabled),input"),
-        ];
-        if (event.key === "Tab" && event.shiftKey && event.target === controls[0]) {
-          event.preventDefault();
-          controls.at(-1)?.focus();
-        }
+        handleDialogKey(event, close);
         if (
-          event.key === "Tab" &&
-          !event.shiftKey &&
-          event.target === controls.at(-1)
-        ) {
-          event.preventDefault();
-          controls[0]?.focus();
+          event.defaultPrevented ||
+          event.nativeEvent.isComposing ||
+          event.keyCode === 229
+        )
+          return;
+        if (!["ArrowUp", "ArrowDown", "Home", "End", "Enter"].includes(event.key))
+          return;
+        const choices = [
+          ...root.current!.querySelectorAll<HTMLButtonElement>(
+            ".zaichat-quick-profile:not(:disabled)",
+          ),
+        ];
+        if (!choices.length) return;
+        const index = choices.indexOf(event.target as HTMLButtonElement);
+        if (index < 0 && event.target !== search.current) return;
+        if (event.key === "Enter") {
+          if (
+            event.target === search.current &&
+            filter.trim() &&
+            choices.length === 1
+          ) {
+            event.preventDefault();
+            choices[0].click();
+          }
+          return;
         }
-        if (["ArrowUp", "ArrowDown"].includes(event.key)) {
-          const choices = controls.filter((el) =>
-            el.classList.contains("zaichat-quick-profile"),
-          );
-          if (!choices.length) return;
-          const index = choices.indexOf(event.target as HTMLElement);
-          if (index < 0 && event.target !== search.current) return;
-          event.preventDefault();
-          choices[
-            event.key === "ArrowDown"
-              ? (index + 1) % choices.length
-              : index <= 0
-                ? choices.length - 1
-                : index - 1
-          ].focus();
-        }
+        if (index < 0 && (event.key === "Home" || event.key === "End")) return;
+        event.preventDefault();
+        const next =
+          event.key === "Home"
+            ? 0
+            : event.key === "End"
+              ? choices.length - 1
+              : event.key === "ArrowDown"
+                ? (index + 1) % choices.length
+                : index <= 0
+                  ? choices.length - 1
+                  : index - 1;
+        choices[next].focus();
       }}
     >
       <div
@@ -131,88 +143,104 @@ export function QuickSwitch({
           </button>
         </div>
         {profiles.length > 4 && (
-          <input
-            ref={search}
-            className="zaichat-dialog-search"
-            value={filter}
-            aria-label={t("Search models")}
-            placeholder={t("Search models")}
-            onChange={(event) => setFilter(event.target.value)}
-          />
-        )}
-        <div className="zaichat-quick-list">
-          {groups.size === 0 && <p>{t("No matching models")}</p>}
-          {[...groups].map(([label, items]) => (
-            <div key={label} className="zaichat-quick-group">
-              <div className="zaichat-history-group-name">{label}</div>
-              {items.map((entry) => (
-                <button
-                  key={entry.id}
-                  className="zaichat-quick-profile"
-                  aria-current={entry.id === profile.id}
-                  disabled={!entry.model.trim()}
-                  onClick={() => apply(entry, true)}
-                >
-                  <span className="zaichat-quick-check">
-                    {entry.id === profile.id ? "✓" : ""}
-                  </span>
-                  <span className="zaichat-quick-info">
-                    <strong>{entry.model}</strong>
-                    <span className="zaichat-quick-meta">
-                      {entry.id === defaultProfileID && (
-                        <span className="zaichat-default-tag">{t("Default")}</span>
-                      )}
-                      <span>{t(reasoningLabel(entry))}</span>
-                    </span>
-                    {entry.displayName &&
-                      t(entry.displayName) !== label &&
-                      entry.displayName !== entry.model && (
-                        <span className="zaichat-quick-detail">
-                          {entry.displayName}
-                        </span>
-                      )}
-                  </span>
-                </button>
-              ))}
-            </div>
-          ))}
-        </div>
-        {capabilities.supportsThinking && (
-          <div className="zaichat-quick-effort">
-            <strong>
-              {t(capabilities.supportsReasoningEffort ? "思考强度" : "Thinking")}
-            </strong>
-            <div role="group" aria-label={t("思考强度")}>
+          <div className="zaichat-quick-search">
+            <input
+              ref={search}
+              className="zaichat-dialog-search"
+              value={filter}
+              aria-label={t("Search models")}
+              placeholder={t("Search models")}
+              onChange={(event) => setFilter(event.target.value)}
+            />
+            {filter && (
               <button
-                aria-pressed={!profile.reasoningEnabled}
-                onClick={() => setEffort(false)}
+                aria-label={t("Clear search")}
+                onClick={() => {
+                  setFilter("");
+                  search.current?.focus();
+                }}
               >
-                {t(capabilities.explicitThinkingToggle ? "Off" : "Default")}
+                ×
               </button>
-              {capabilities.supportsReasoningEffort ? (
-                capabilities.reasoningEffortValues.map((level) => (
-                  <button
-                    key={level}
-                    aria-pressed={
-                      profile.reasoningEnabled && reasoningLabel(profile) === level
-                    }
-                    onClick={() => setEffort(true, level)}
-                  >
-                    {t(level)}
-                  </button>
-                ))
-              ) : (
-                <button
-                  aria-pressed={profile.reasoningEnabled}
-                  onClick={() => setEffort(true)}
-                >
-                  {t("On")}
-                </button>
-              )}
-            </div>
+            )}
           </div>
         )}
-        {error && <div role="alert">{error}</div>}
+        <div className="zaichat-quick-options">
+          <div className="zaichat-quick-list">
+            {groups.size === 0 && <p role="status">{t("No matching models")}</p>}
+            {[...groups].map(([label, items]) => (
+              <div key={label} className="zaichat-quick-group">
+                <div className="zaichat-history-group-name">{label}</div>
+                {items.map((entry) => (
+                  <button
+                    key={entry.id}
+                    className="zaichat-quick-profile"
+                    title={entry.model}
+                    aria-current={entry.id === profile.id}
+                    disabled={!entry.model.trim()}
+                    onClick={() => apply(entry, true)}
+                  >
+                    <span className="zaichat-quick-check" aria-hidden="true">
+                      {entry.id === profile.id ? "✓" : ""}
+                    </span>
+                    <span className="zaichat-quick-info">
+                      <strong>{entry.model}</strong>
+                      <span className="zaichat-quick-meta">
+                        {entry.id === defaultProfileID && (
+                          <span className="zaichat-default-tag">{t("Default")}</span>
+                        )}
+                        <span>{effortLabel(entry)}</span>
+                      </span>
+                      {entry.displayName &&
+                        t(entry.displayName) !== label &&
+                        entry.displayName !== entry.model && (
+                          <span className="zaichat-quick-detail">
+                            {entry.displayName}
+                          </span>
+                        )}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            ))}
+          </div>
+          {capabilities.supportsThinking && (
+            <div className="zaichat-quick-effort">
+              <strong>
+                {t(capabilities.supportsReasoningEffort ? "思考强度" : "Thinking")}
+              </strong>
+              <div role="group" aria-label={t("思考强度")}>
+                <button
+                  aria-pressed={!profile.reasoningEnabled}
+                  onClick={() => setEffort(false)}
+                >
+                  {t(capabilities.explicitThinkingToggle ? "Off" : "Default")}
+                </button>
+                {capabilities.supportsReasoningEffort ? (
+                  capabilities.reasoningEffortValues.map((level) => (
+                    <button
+                      key={level}
+                      aria-pressed={
+                        profile.reasoningEnabled && reasoningLabel(profile) === level
+                      }
+                      onClick={() => setEffort(true, level)}
+                    >
+                      {t(level)}
+                    </button>
+                  ))
+                ) : (
+                  <button
+                    aria-pressed={profile.reasoningEnabled}
+                    onClick={() => setEffort(true)}
+                  >
+                    {t("On")}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+          {error && <div role="alert">{error}</div>}
+        </div>
         <div className="zaichat-quick-footer">
           <button className="zaichat-model-details" onClick={advanced}>
             {t("Model options")}

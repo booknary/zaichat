@@ -66,13 +66,17 @@ export class ContextManager {
         ref: this.retriever.ref(attachment),
       });
     const selection = safeReaderSelection(reader);
-    if (selection)
+    if (selection) {
+      const source = attachment
+        ? `${attachment.libraryID}:${attachment.key}`
+        : attachmentID;
       available.push({
-        id: `selection:${attachment?.key || "reader"}`,
+        id: `selection:${source}:${selectionID(selection)}`,
         label: t("Selected text ({count} chars)", { count: selection.length }),
         kind: "selection",
         ephemeralText: selection,
       });
+    }
     return dedupe(available);
   }
 
@@ -104,6 +108,34 @@ export class ContextManager {
     }
     return { refs, ephemeralSelection };
   }
+}
+
+// Keep the text out of UI keys. Refresh also compares the exact text in case
+// two selections have the same short identifier.
+function selectionID(text: string): string {
+  let value = 2166136261;
+  for (let i = 0; i < text.length; i++)
+    value = Math.imul(value ^ text.charCodeAt(i), 16777619);
+  return (value >>> 0).toString(36);
+}
+
+export function reconcileContext(
+  selected: AvailableContext[],
+  available: AvailableContext[],
+): AvailableContext[] {
+  const current = new Map(available.map((entry) => [entry.id, entry]));
+  return selected.flatMap((previous) => {
+    const refreshed = current.get(previous.id);
+    if (previous.kind === "selection") {
+      if (
+        !refreshed?.ephemeralText ||
+        refreshed.ephemeralText !== previous.ephemeralText
+      )
+        return [];
+    }
+    // Papers, notes and collections can be added across multiple host selections.
+    return [refreshed || previous];
+  });
 }
 
 function safeReaderSelection(reader: any): string | undefined {

@@ -1,6 +1,7 @@
 import { ContextEnvelope, SearchScope, ZoteroObjectRef } from "../core/types";
 import { selectedCollections } from "./collectionSelection";
 import { isRegularItem } from "./itemTypes";
+import { hostMenuText } from "./uiLocale";
 
 export const refKey = (ref: ZoteroObjectRef) => `${ref.libraryID}:${ref.itemKey}`;
 
@@ -47,6 +48,11 @@ export async function applySearchScope(
 ): Promise<ContextEnvelope> {
   const scope = context.refs.searchScope;
   if (!scope) return context;
+  const t = hostMenuText();
+  if (context.refs.hasEphemeralSelection || context.ephemeralSelection)
+    throw new Error(
+      t("Reader selection requires My Library scope. Remove it or change the scope."),
+    );
   let refs: ZoteroObjectRef[];
   if (scope.kind === "items") {
     refs = scope.items;
@@ -89,17 +95,54 @@ export async function applySearchScope(
   }
   const keys = refs.map(refKey);
   const allowed = new Set(keys);
-  const filter = (values: ZoteroObjectRef[]) =>
-    values.filter((ref) => scopeAllowsRef(ref, allowed));
+  const attached = context.refs;
+  const directItems = scope.kind === "items" ? refs.slice(0, 20) : attached.items;
+  const excluded: string[] = [];
+  const check = (label: string, count: number) => {
+    if (count) excluded.push(`${t(label)} × ${count}`);
+  };
+  const outside = (ref: ZoteroObjectRef) => !scopeAllowsRef(ref, allowed);
+  check(
+    "Item",
+    attached.items.filter(
+      (ref) =>
+        !allowed.has(refKey(ref)) || (scope.kind === "collection" && outside(ref)),
+    ).length,
+  );
+  check("Attachment", attached.attachments.filter(outside).length);
+  check("Note", attached.notes.filter(outside).length);
+  check("Annotation", attached.annotations.filter(outside).length);
+  check(
+    "Collection",
+    attached.collections.filter(
+      (c) =>
+        scope.kind !== "collection" ||
+        c.libraryID !== scope.collection.libraryID ||
+        c.key !== scope.collection.key,
+    ).length,
+  );
+  if (excluded.length)
+    throw new Error(
+      t(
+        "Some checked context cannot be attached in this scope ({details}). Uncheck it or change the scope.",
+        { details: excluded.join(", ") },
+      ),
+    );
+  if (scope.kind === "items") {
+    const directKeys = new Set(directItems.map(refKey));
+    if (attached.items.some((ref) => !directKeys.has(refKey(ref))))
+      throw new Error(
+        t(
+          "Only the first 20 selected papers can be attached directly. Uncheck later papers or narrow the scope.",
+        ),
+      );
+  }
   return {
     ...context,
     scopeItemKeys: keys,
     refs: {
-      ...context.refs,
-      items: scope.kind === "items" ? refs.slice(0, 20) : filter(context.refs.items),
-      attachments: filter(context.refs.attachments),
-      notes: filter(context.refs.notes),
-      annotations: filter(context.refs.annotations),
+      ...attached,
+      items: directItems,
       collections: scope.kind === "collection" ? [scope.collection] : [],
       hasEphemeralSelection: false,
     },

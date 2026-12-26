@@ -79,16 +79,26 @@ export class SidebarHost {
             manager={this.manager}
             window={this.win}
             getProfile={() =>
-              readModelProfiles().find(
-                (entry) => entry.id === this.selectedProfileID,
-              ) || this.getProfile()
+              this.selectedProfileID
+                ? readModelProfiles().find(
+                    (entry) => entry.id === this.selectedProfileID,
+                  )
+                : this.getProfile()
             }
             getDefaultProfileID={() => String(getPref("defaultModelProfileID") || "")}
             getProfiles={readModelProfiles}
             loadModels={(selected) => {
-              const profile = selected || this.getProfile();
+              const profile = selected
+                ? readModelProfiles().find((entry) => entry.id === selected.id)
+                : this.getProfile();
               if (!profile) throw new Error(t("请先在设置页配置提供商。"));
-              return fetchModelCatalog(profile.baseURL, profile.apiKey);
+              if (selected && profile.baseURL !== selected.baseURL)
+                throw new Error(t("Profile changed. Reopen model settings."));
+              return fetchModelCatalog(
+                profile.baseURL,
+                profile.apiKey,
+                profile.apiKeyOrigin,
+              );
             }}
             onSelectModel={(selection) => {
               if (this.manager.getSnapshot().running)

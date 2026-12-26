@@ -3,6 +3,7 @@ import { ChatManager } from "../core/chatManager";
 import { answerMarkdown } from "../core/answerExport";
 import { StoredMessage, ZoteroObjectRef } from "../core/types";
 import { SelectMenu } from "./SelectMenu";
+import { handleDialogKey } from "./dialogKeyboard";
 import { useMenuText } from "./menuLocale";
 
 export function AnswerActions({
@@ -48,6 +49,10 @@ export function AnswerActions({
           <div>
             {t("Current plan")} {counts.previewed} / {counts.total} ·{" "}
             {t("{count} not previewed", { count: counts.total - counts.previewed })}
+            {counts.unavailable
+              ? " · " +
+                t("{count} unavailable on refresh", { count: counts.unavailable })
+              : null}
           </div>
           <label>
             <input
@@ -99,12 +104,11 @@ export function AnswerActions({
         {targets && (
           <div
             className="zaichat-dialog-backdrop"
-            onKeyDown={(event) => {
-              if (event.key === "Escape") {
-                event.stopPropagation();
+            onKeyDown={(event) =>
+              handleDialogKey(event, () => {
                 if (!saving) dismiss();
-              }
-            }}
+              })
+            }
           >
             <div
               className="zaichat-dialog zaichat-note-dialog"
@@ -145,7 +149,7 @@ export function AnswerActions({
               {!targets.length && (
                 <p>{t("Select a paper in My Library, then reopen this preview.")}</p>
               )}
-              <pre className="zaichat-note-preview">
+              <pre className="zaichat-note-preview" tabIndex={0}>
                 {answerMarkdown(message, includeCoverage)}
               </pre>
               {notice && <p role="alert">{notice}</p>}

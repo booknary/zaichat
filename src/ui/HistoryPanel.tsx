@@ -38,6 +38,7 @@ export function HistoryPanel({
   entries,
   activeID,
   runningID,
+  pendingIDs,
   close,
   exportChat,
 }: {
@@ -45,6 +46,7 @@ export function HistoryPanel({
   entries: ConversationIndexEntry[];
   activeID?: string;
   runningID?: string;
+  pendingIDs?: string[];
   close: () => void;
   exportChat: (entry: ConversationIndexEntry) => void | Promise<void>;
 }) {
@@ -109,6 +111,7 @@ export function HistoryPanel({
         if (e.target === e.currentTarget && !isDocked()) close();
       }}
       onKeyDown={(e) => {
+        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
         if (e.key === "Escape") {
           e.stopPropagation();
           if (editing) setEditing(undefined);
@@ -246,6 +249,9 @@ export function HistoryPanel({
                             title={valid ? date.toLocaleString() : ""}
                           >
                             {row.id === runningID ? t("Working") + " · " : ""}
+                            {pendingIDs?.includes(row.id)
+                              ? t("waiting-approval") + " · "
+                              : ""}
                             {valid
                               ? date.toLocaleString(undefined, {
                                   month: "short",
@@ -292,7 +298,9 @@ export function HistoryPanel({
                           </button>
                           <button
                             className="zaichat-history-delete"
-                            disabled={row.id === runningID}
+                            disabled={
+                              row.id === runningID || pendingIDs?.includes(row.id)
+                            }
                             title={t("Delete conversation")}
                             aria-label={t("Delete {title}", { title })}
                             onClick={() => {

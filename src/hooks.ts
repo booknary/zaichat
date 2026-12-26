@@ -9,7 +9,7 @@ import { ZoteroFileStore } from "./host/zoteroFileStore";
 import { ZoteroRetriever } from "./host/zoteroRetriever";
 import { WriteExecutor } from "./host/writeExecutor";
 import { renderPreferences } from "./ui/preferences";
-import { getPref, setPref, readModelProfiles } from "./utils/prefs";
+import { getPref, setPref, readDefaultModelProfile } from "./utils/prefs";
 import { FilePickerHelper } from "zotero-plugin-toolkit";
 import { SearchLearningRepository } from "./core/searchLearningRepository";
 import { createZoteroSemanticDataManager } from "./semantic/zoteroSemanticDataManager";
@@ -127,13 +127,7 @@ async function onMainWindowLoad(win: _ZoteroTypes.MainWindow): Promise<void> {
   const host = new SidebarHost(
     win,
     addon.data.manager,
-    () => {
-      const profiles = readModelProfiles();
-      return (
-        profiles.find((profile) => profile.id === getPref("defaultModelProfileID")) ||
-        profiles[0]
-      );
-    },
+    readDefaultModelProfile,
     () => ({
       systemPrompt: String(getPref("systemPrompt") || ""),
       maxToolCalls: Math.max(64, Number(getPref("maxToolCalls") || 80)),

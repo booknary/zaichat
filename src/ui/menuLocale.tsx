@@ -1,6 +1,11 @@
 import { createContext, useContext } from "react";
 
 export type MenuLanguage = "zh-CN" | "en-US";
+export function profileLabel(entry: { displayName: string; model: string }) {
+  return !entry.displayName || entry.displayName === entry.model
+    ? entry.model
+    : entry.displayName + " · " + entry.model;
+}
 export function menuLanguage(locale: string | undefined): MenuLanguage {
   return /^zh(?:[-_]|$)/i.test(locale || "") ? "zh-CN" : "en-US";
 }
@@ -8,6 +13,39 @@ export function menuLanguage(locale: string | undefined): MenuLanguage {
 // Presentation strings only. Model instructions, queries and stored content do
 // not pass through this catalog. Either spelling is accepted during migration.
 const pairs = [
+  ["API, tools and reasoning", "接口、工具与思考"],
+  ["Chat and limits", "聊天与用量限制"],
+  ["Semantic search settings", "语义检索设置"],
+  ["Unsaved changes", "有未保存的更改"],
+  ["Save settings", "保存设置"],
+  ["Model deployment", "模型部署"],
+  ["Full model ID", "完整模型 ID"],
+  ["No matching options", "没有匹配的选项"],
+  ["Filter by title or number", "按题名或编号筛选"],
+  ["Selected only", "仅已选"],
+  ["Select matches", "全选匹配项"],
+  ["No matching papers", "没有匹配的文献"],
+  ["Outside the filter · cited in the answer", "正文引用 · 临时显示筛选外文献"],
+  ["{count} selected", "已选 {count} 篇"],
+  ["{count} hidden", "{count} 篇未显示"],
+  ["Expand excerpt", "展开片段"],
+  ["Collapse excerpt", "收起片段"],
+  ["Find in this chat", "在本会话中查找"],
+  ["Find in messages", "查找问答正文"],
+  ["Previous match", "上一个匹配"],
+  ["Next match", "下一个匹配"],
+  ["No matches", "无匹配"],
+  ["Jump to latest", "回到最新消息"],
+  ["Latest", "最新"],
+  ["Topic, title or author", "按主题、题名或作者查找"],
+  ["Key findings and limits", "梳理结论和研究局限"],
+  ["Similarities and differences", "对照方法和结果"],
+  ["Check against the source", "回到原文核对方法"],
+  ["Choose a task or type your question below.", "选择一项任务，或直接在下方提问。"],
+  ["Add context", "添加上下文"],
+  ["1 tool call", "1 次工具调用"],
+  ["Paging candidates", "正在查看下一页候选"],
+  ["Reading annotations", "正在读取批注"],
   ["Search scope", "检索范围"],
   ["Scope: My Library", "范围：我的文库"],
   ["Scope: {name}", "范围：{name}"],
@@ -149,6 +187,15 @@ const pairs = [
   ["Remove", "移除"],
   ["Resume queue", "继续队列"],
   [
+    "Queue changed. Review the messages before resuming.",
+    "队列已变化，请核对消息后再继续。",
+  ],
+  ["Checking scope…", "正在核对范围…"],
+  [
+    "Model settings changed. Review the destination and try again.",
+    "模型配置已更新，请核对目标平台后重试。",
+  ],
+  [
     "Another conversation is running; new messages will queue",
     "另一会话正在执行，新消息将排队",
   ],
@@ -247,6 +294,40 @@ const pairs = [
   ["Delete conversation “{title}”?", "删除会话“{title}”？"],
   ["Export Markdown", "导出 Markdown"],
   ["Attach context", "附加上下文"],
+  ["Next message only · {count}", "仅下一条 · {count} 项"],
+  ["Branch", "分支"],
+  ["Back to {title}", "返回原会话 · {title}"],
+  ["Start a branch and keep the original chat", "新建分支，保留原会话"],
+  [
+    "Only current attachments are added ({count}).",
+    "仅附加当前勾选的上下文（{count} 项）。",
+  ],
+  [
+    "Reader selection changed. Check the new text to attach it.",
+    "阅读器选区已变化。如需附加，请重新勾选。",
+  ],
+  [
+    "Reader selection requires My Library scope. Remove it or change the scope.",
+    "阅读器选中文本仅可在“我的文库”范围使用。请取消勾选或更改范围。",
+  ],
+  [
+    "Some checked context cannot be attached in this scope ({details}). Uncheck it or change the scope.",
+    "部分已勾选的上下文无法用于当前范围（{details}）。请取消勾选或更改范围。",
+  ],
+  [
+    "Only the first 20 selected papers can be attached directly. Uncheck later papers or narrow the scope.",
+    "仅可直接附加所选文献中的前 20 篇。请取消勾选后面的文献或缩小范围。",
+  ],
+  ["Review pending changes to continue", "查看并处理本会话的待审批写入"],
+  ["Resolve the pending write approval first", "请先处理本会话的待审批写入。"],
+  ["A write is in progress", "正在写入，请稍候。"],
+  ["This approval is no longer available", "该审批已失效或正在处理中。"],
+  ["Operation cannot be undone", "此操作无法撤销。"],
+  ["Conversation changed while preparing scope", "会话已切换，请在原会话中重新发送。"],
+  [
+    "The current task changed. Please resend your guidance.",
+    "当前任务已变化，请重新发送引导。",
+  ],
   [
     "Only checked items are sent with your next message.",
     "仅勾选的内容会随下一条消息发送。",
@@ -329,6 +410,21 @@ const pairs = [
   ["Profile name", "配置名称"],
   ["API base URL", "API 基础地址"],
   ["API key", "API 密钥"],
+  ["Profile changed. Reopen model settings.", "配置已变更，请重新打开模型设置。"],
+  ["Saved key. Type to replace.", "已保存密钥，输入新值可替换"],
+  ["Clear key", "清空密钥"],
+  [
+    "Key cleared. Save to apply or reopen this profile to cancel.",
+    "密钥已清空，保存后生效。重新打开此配置可取消。",
+  ],
+  [
+    "Use HTTPS or local HTTP without credentials, query parameters or fragments.",
+    "请使用 HTTPS 或本机 HTTP 地址，不能包含凭据、查询参数或片段。",
+  ],
+  [
+    "The API address changed. Re-enter the key for this service.",
+    "API 地址已更改，请重新输入对应服务的密钥。",
+  ],
   ["Protocol", "协议"],
   ["Streaming", "流式输出"],
   ["Response / stream idle timeout (seconds)", "响应 / 流式空闲超时（秒）"],
@@ -353,6 +449,49 @@ const pairs = [
   ["ZaiChat settings saved.", "ZaiChat 设置已保存。"],
   ["Settings could not be saved.", "设置保存失败。"],
   ["Test connection", "测试连接"],
+  ["{count} unavailable on refresh", "其中 {count} 篇刷新时已不可用"],
+  ["Request model ID", "实际调用 ID"],
+  ["Use catalog ID", "使用目录原名"],
+  ["Use suggested ID", "使用建议 ID"],
+  ["Bailian usually omits vanchin/ in requests.", "百炼调用时通常省略 vanchin/。"],
+  ["Cancel test", "取消测试"],
+  ["Test cancelled.", "已取消测试。"],
+  ["Streaming requested", "请求流式输出"],
+  ["Non-streaming", "非流式输出"],
+  ["This step timed out.", "这一步已超时。"],
+  ["API check failed.", "基础连接未通过。"],
+  ["The service did not expose reasoning text.", "服务未返回可验证的思考内容。"],
+  ["Endpoint does not support tools", "当前接口不支持原生工具调用。"],
+  ["Endpoint does not support streaming", "接口不支持流式输出，请关闭流式输出后重试。"],
+  ["Invalid tool arguments", "工具参数不完整或格式无效。"],
+  ["Invalid tool call", "工具调用缺少必要字段或格式无效。"],
+  ["Invalid JSON action shape", "模型返回的 JSON 动作格式无效。"],
+  ["Missing model message", "服务没有返回有效的模型消息。"],
+  ["The model service returned invalid JSON", "模型服务返回了无效的 JSON。"],
+  [
+    "Authentication failed (HTTP 401). The API key is invalid, expired, truncated, or does not belong to this endpoint.",
+    "认证失败（HTTP 401）。请检查密钥是否完整、有效并且属于这个接口。",
+  ],
+  [
+    "Access denied (HTTP 403). Check the API key permissions, account access, and selected model.",
+    "访问被拒绝（HTTP 403）。请检查密钥权限、账户和所选模型。",
+  ],
+  [
+    "The model account has insufficient balance or billing access (HTTP 402).",
+    "账户余额不足或尚未开通计费（HTTP 402）。",
+  ],
+  [
+    "The model service rate limit or quota was exceeded (HTTP 429). Please retry later.",
+    "请求频率或额度超限（HTTP 429）。请稍后再试。",
+  ],
+  [
+    "Check the endpoint, access and request model ID.",
+    "请核对接口地址、访问权限和实际调用 ID。",
+  ],
+  [
+    "For services without native tools, select Strict JSON actions and test again.",
+    "如果服务不支持原生工具，请选择严格 JSON 动作后重新测试。",
+  ],
   ["Testing…", "测试中…"],
   ["Connection test failed.", "连接测试失败。"],
   ["Local semantic index", "本地语义索引"],

@@ -1,5 +1,6 @@
 import { config } from "../../package.json";
 import { ModelProfile } from "../core/types";
+import { modelConnection, parseModelEndpoint } from "../agent/modelEndpoint";
 import {
   isOfficialDeepSeekV4Profile,
   resolveProviderCapabilities,
@@ -18,37 +19,77 @@ export function setPref<K extends keyof PluginPrefsMap>(
   Zotero.Prefs.set(`${config.prefsPrefix}.${key}`, value, true);
 }
 
-export function readModelProfiles(): ModelProfile[] {
+function storedProfiles(): unknown[] {
   try {
     const parsed = JSON.parse(String(getPref("modelProfiles") || "[]"));
-    return Array.isArray(parsed)
-      ? (parsed.map(normalizeModelProfile).filter(Boolean) as ModelProfile[])
-      : [];
+    return Array.isArray(parsed) ? parsed : [];
   } catch {
     return [];
   }
 }
 
+export function readModelProfiles(): ModelProfile[] {
+  return storedProfiles().map(normalizeModelProfile).filter(Boolean) as ModelProfile[];
+}
+
+export function readEditableModelProfiles(): ModelProfile[] {
+  return storedProfiles().flatMap((value) => profileFields(value, true) || []);
+}
+
+export function readDefaultModelProfile(): ModelProfile | undefined {
+  const id = getPref("defaultModelProfileID");
+  const profiles = readModelProfiles();
+  // Never reroute a blocked default profile's conversations to a different host.
+  return id ? profiles.find((profile) => profile.id === id) : profiles[0];
+}
+
 export function writeModelProfiles(profiles: ModelProfile[]): void {
+  const previous = readModelProfiles();
   const normalized = profiles.map(normalizeModelProfile);
   if (normalized.some((entry) => !entry))
     throw new Error(
       "模型配置未保存：请检查模型名称和 API 地址（远程地址必须使用 HTTPS）。",
     );
-  setPref("modelProfiles", JSON.stringify(normalized));
-  if (String(getPref("modelProfiles")) !== JSON.stringify(normalized))
+  // Keep blocked legacy profiles intact until explicitly repaired in settings.
+  const blocked = storedProfiles().filter((value) => {
+    if (normalizeModelProfile(value)) return false;
+    const editable = profileFields(value, true);
+    return editable && !normalized.some((entry) => entry?.id === editable.id);
+  });
+  const serialized = JSON.stringify([...normalized, ...blocked]);
+  setPref("modelProfiles", serialized);
+  if (String(getPref("modelProfiles")) !== serialized)
     throw new Error("模型配置保存校验失败，请重试。");
-  (Zotero as any).ZaiChat?.data?.manager?.settingsChanged();
+  const manager = (Zotero as any).ZaiChat?.data?.manager;
+  for (const old of previous) {
+    const saved = normalized.find((item) => item?.id === old.id);
+    // The in-memory protocol signature intentionally contains no credentials.
+    if (!saved || saved.apiKey !== old.apiKey || saved.protocol !== old.protocol)
+      manager?.clearCapability?.(old.id);
+  }
+  manager?.settingsChanged(normalized);
 }
 
 export function normalizeModelProfile(value: any): ModelProfile | undefined {
+  return profileFields(value, false);
+}
+
+function profileFields(value: any, editable: boolean): ModelProfile | undefined {
   if (!value || typeof value !== "object") return undefined;
-  const baseURL = String(value.baseURL || "")
-    .trim()
-    .replace(/\/+$/, "");
   const model = String(value.model || "").trim();
   const id = String(value.id || "").trim();
-  if (!id || !baseURL || !model || !isAllowedBaseURL(baseURL)) return undefined;
+  if (!id || !model) return undefined;
+  let connection;
+  try {
+    connection = modelConnection({
+      baseURL: String(value.baseURL || ""),
+      apiKey: String(value.apiKey || ""),
+      apiKeyOrigin: value.apiKeyOrigin,
+    });
+  } catch {
+    if (!editable) return undefined;
+    connection = { baseURL: "", apiKey: "" };
+  }
   const protocol = ["auto", "native-tools", "json-actions"].includes(value.protocol)
     ? value.protocol
     : "auto";
@@ -70,7 +111,7 @@ export function normalizeModelProfile(value: any): ModelProfile | undefined {
     ? value.apiStyle
     : "auto";
   const capabilities = resolveProviderCapabilities({
-    baseURL,
+    baseURL: connection.baseURL,
     model,
     reasoningMode,
     provider,
@@ -88,10 +129,9 @@ export function normalizeModelProfile(value: any): ModelProfile | undefined {
   return {
     id,
     displayName: String(value.displayName || model).trim() || model,
-    baseURL,
+    ...connection,
     provider,
     apiStyle,
-    apiKey: String(value.apiKey || "").trim(),
     model,
     protocol,
     streaming: value.streaming !== false,
@@ -112,16 +152,7 @@ export function isDeepSeekProfile(value: {
 }
 
 export function isAllowedBaseURL(value: string): boolean {
-  try {
-    const url = new URL(value);
-    if (url.protocol === "https:") return true;
-    return (
-      url.protocol === "http:" &&
-      ["localhost", "127.0.0.1", "::1", "[::1]"].includes(url.hostname)
-    );
-  } catch {
-    return false;
-  }
+  return Boolean(parseModelEndpoint(value));
 }
 
 function clampNumber(

@@ -73,6 +73,17 @@ it("routes exact returned collection names only, with safe malformed-history fal
   history[0].protocolHistory[0].content = "incomplete JSON";
   expect(collectionFollowup(history)).toBe(false);
   expect(isPagingFollowup("继续翻完剩余21条候选")).toBe(true);
+  for (const query of ["下一页", "继续翻页", "请查看下一页候选", "Next page please."])
+    expect(isPagingFollowup(query)).toBe(true);
+  for (const query of [
+    "继续",
+    "下一页图中有哪些指标？",
+    "next page of the PDF",
+    "继续看 PDF 下一页",
+    "继续查看下一页图示",
+    "continue the remaining discussion",
+  ])
+    expect(isPagingFollowup(query)).toBe(false);
   expect(isPagingFollowup("换个话题找一篇论文")).toBe(false);
 });
 

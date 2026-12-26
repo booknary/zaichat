@@ -69,6 +69,71 @@ export function responsesRequest(
   };
 }
 
+/** Stop on a protocol terminator, even when a gateway leaves the socket open. */
+export async function readEventStream(
+  response: Response,
+  consume: (value: any) => boolean | void,
+  onActivity?: () => void,
+): Promise<boolean> {
+  const reader = response.body!.getReader() as ReadableStreamDefaultReader<Uint8Array>;
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let buffer = "";
+  const event = (source: string): boolean => {
+    if (/^event:\s*(?:error|response\.(?:failed|incomplete))\s*$/m.test(source))
+      throw new ModelProviderError(
+        "Model stream reported an error",
+        "invalid-response",
+        undefined,
+        true,
+      );
+    const lines = source
+      .split(/\r\n?|\n/)
+      .filter((line) => line.startsWith("data:"))
+      .map((line) => line.slice(5).trimStart());
+    const data = lines.join("\n").trim();
+    if (!data) return false;
+    if (data === "[DONE]") return true;
+    let frame: any;
+    try {
+      frame = JSON.parse(data);
+    } catch {
+      // Preserve support for gateways with one JSON record per line.
+      if (lines.length > 1) return lines.some((line) => event("data: " + line));
+      throw new ModelProviderError(
+        "Invalid model stream event JSON",
+        "invalid-response",
+        undefined,
+        true,
+      );
+    }
+    if (!frame || typeof frame !== "object" || frame.error || frame.type === "error")
+      throw new ModelProviderError(
+        "Model stream reported an error",
+        "invalid-response",
+        undefined,
+        true,
+      );
+    return consume(frame) === true;
+  };
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value?.byteLength) onActivity?.();
+      buffer += decoder.decode(value, { stream: true });
+      const records = buffer.split(/\r?\n\r?\n|\r\r/);
+      buffer = records.pop() || "";
+      if (records.some(event)) return true;
+    }
+    buffer += decoder.decode(new Uint8Array());
+    return event(buffer);
+  } finally {
+    // Closing a disconnected stream can reject. Preserve the original result.
+    void reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+}
+
 export async function readResponses(
   response: Response,
   streaming: boolean,
@@ -76,78 +141,46 @@ export async function readResponses(
   onActivity?: () => void,
 ): Promise<any> {
   if (!streaming || !response.body) return validateResponse(await response.json());
-  const reader = response.body.getReader() as ReadableStreamDefaultReader<Uint8Array>;
-  const decoder = new TextDecoder();
-  let buffer = "";
   let completed: any;
-  const consume = (event: string) => {
-    const data = event
-      .split(/\r?\n/)
-      .filter((line) => line.startsWith("data:"))
-      .map((line) => line.slice(5).trimStart())
-      .join("\n");
-    if (!data || data === "[DONE]") return;
-    let parsed: any;
-    try {
-      parsed = JSON.parse(data);
-    } catch {
-      throw new ModelProviderError(
-        "Invalid Responses event JSON",
-        "invalid-response",
-        undefined,
-        true,
-      );
-    }
-    if (
-      parsed.type === "response.output_text.delta" &&
-      typeof parsed.delta === "string"
-    )
-      onDelta?.(parsed.delta);
-    if (
-      ["response.completed", "response.incomplete", "response.failed"].includes(
-        parsed.type,
+  await readEventStream(
+    response,
+    (parsed) => {
+      if (
+        parsed.type === "response.output_text.delta" &&
+        typeof parsed.delta === "string"
       )
-    )
-      completed = validateResponse(parsed.response);
-    if (parsed.type === "error")
-      throw new ModelProviderError(
-        "Responses stream reported an error",
-        "invalid-response",
-        undefined,
-        true,
-      );
-  };
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      onActivity?.();
-      buffer += decoder.decode(value, { stream: true });
-      let split: RegExpExecArray | null;
-      while ((split = /\r?\n\r?\n/.exec(buffer))) {
-        consume(buffer.slice(0, split.index));
-        buffer = buffer.slice(split.index + split[0].length);
+        onDelta?.(parsed.delta);
+      if (parsed.type === "response.completed") {
+        completed = validateResponse(parsed.response);
+        return true;
       }
-      if (completed) return completed;
-    }
-    buffer += decoder.decode(new Uint8Array());
-    if (buffer.trim()) consume(buffer);
-    if (!completed)
-      throw new ModelProviderError(
-        "Responses stream ended before completion",
-        "invalid-response",
-        undefined,
-        true,
-      );
-    return completed;
-  } finally {
-    await reader.cancel();
-    reader.releaseLock();
-  }
+      if (parsed.type === "response.incomplete" || parsed.type === "response.failed")
+        throw new ModelProviderError(
+          "Responses did not complete",
+          "invalid-response",
+          undefined,
+          true,
+        );
+    },
+    onActivity,
+  );
+  if (!completed)
+    throw new ModelProviderError(
+      "Responses stream ended before completion",
+      "invalid-response",
+      undefined,
+      true,
+    );
+  return completed;
 }
 
 function validateResponse(value: any): any {
-  if (!value || value.status !== "completed" || !Array.isArray(value.output))
+  if (
+    !value ||
+    value.error ||
+    value.status !== "completed" ||
+    !Array.isArray(value.output)
+  )
     throw new ModelProviderError(
       "Responses did not complete; check the model, output limit or API support",
       "invalid-response",
@@ -160,7 +193,12 @@ export function responsesAsChat(value: any): any {
   const text: string[] = [];
   for (const item of value.output) {
     if (item.type === "function_call") {
-      if (!item.call_id || !item.name || typeof item.arguments !== "string")
+      if (
+        !item.call_id ||
+        !item.name ||
+        typeof item.arguments !== "string" ||
+        (item.status != null && item.status !== "completed")
+      )
         throw new ModelProviderError(
           "Invalid Responses function call",
           "invalid-response",

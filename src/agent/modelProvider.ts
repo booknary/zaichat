@@ -1,5 +1,11 @@
 import { resolveAPIStyle, detectProvider } from "./providerPresets";
-import { responsesRequest, readResponses, responsesAsChat } from "./responsesProtocol";
+import { modelConnection } from "./modelEndpoint";
+import {
+  responsesRequest,
+  readResponses,
+  responsesAsChat,
+  readEventStream,
+} from "./responsesProtocol";
 import { ModelProfile, ToolCall } from "../core/types";
 import { parseTokenUsage, TokenUsage } from "./tokenUsage";
 import {
@@ -51,12 +57,41 @@ export class ModelProviderError extends Error {
   }
 }
 
+function protocolSignature(profile: ModelProfile) {
+  return JSON.stringify([
+    profile.baseURL,
+    profile.model,
+    profile.provider || "auto",
+    profile.apiStyle || "auto",
+    profile.streaming,
+    profile.reasoningMode || "auto",
+    profile.reasoningEnabled,
+    profile.reasoningEffort,
+  ]);
+}
+
 export class OpenAICompatibleProvider {
-  private capability = new Map<string, "native-tools" | "json-actions">();
+  private capability = new Map<
+    string,
+    { signature: string; protocol?: ProviderResponse["protocol"] }
+  >();
 
   clearCapability(profileID: string): void {
-    for (const key of this.capability.keys())
-      if (key.startsWith(`${profileID}\n`)) this.capability.delete(key);
+    this.capability.delete(profileID);
+  }
+
+  getCachedProtocol(profile: ModelProfile): ProviderResponse["protocol"] | undefined {
+    const slot = this.capability.get(profile.id);
+    if (!slot || profile.protocol !== "auto") return undefined;
+    try {
+      return slot.signature ===
+        protocolSignature({ ...profile, ...modelConnection(profile) })
+        ? slot.protocol
+        : undefined;
+    } catch {
+      // Settings may display an incomplete draft. Sending still validates the endpoint.
+      return undefined;
+    }
   }
 
   async complete(
@@ -67,11 +102,16 @@ export class OpenAICompatibleProvider {
     onDelta?: (text: string) => void,
     options: ProviderRequestOptions = {},
   ): Promise<ProviderResponse> {
-    const capabilityKey = `${profile.id}\n${profile.baseURL}\n${profile.model}\n${profile.provider || "auto"}\n${profile.apiStyle || "auto"}\n${profile.reasoningMode || "auto"}\n${profile.reasoningEnabled}\n${profile.reasoningEffort}`;
+    profile = { ...profile, ...modelConnection(profile) };
+    const signature = protocolSignature(profile);
+    let slot = this.capability.get(profile.id);
+    if (profile.protocol === "auto" && slot?.signature !== signature) {
+      // A late response must not repopulate a cleared or replaced profile.
+      slot = { signature };
+      this.capability.set(profile.id, slot);
+    }
     const protocol =
-      profile.protocol === "auto"
-        ? this.capability.get(capabilityKey) || "native-tools"
-        : profile.protocol;
+      profile.protocol === "auto" ? slot?.protocol || "native-tools" : profile.protocol;
     try {
       const response = await this.requestWithRetry(
         profile,
@@ -82,12 +122,13 @@ export class OpenAICompatibleProvider {
         onDelta,
         options,
       );
-      if (profile.protocol === "auto")
-        this.capability.set(capabilityKey, response.protocol);
+      if (profile.protocol === "auto" && slot && tools.length)
+        slot.protocol = response.protocol;
       return response;
     } catch (error) {
       if (
         profile.protocol === "auto" &&
+        tools.length &&
         protocol === "native-tools" &&
         error instanceof ModelProviderError &&
         error.code === "unsupported-tools"
@@ -101,7 +142,7 @@ export class OpenAICompatibleProvider {
           onDelta,
           options,
         );
-        this.capability.set(capabilityKey, "json-actions");
+        if (slot) slot.protocol = response.protocol;
         return response;
       }
       throw error;
@@ -204,9 +245,11 @@ export class OpenAICompatibleProvider {
       messages:
         apiStyle === "responses"
           ? []
-          : protocol === "json-actions"
-            ? wireMessages(withJSONProtocol(messages, tools), capabilities, false)
-            : wireMessages(messages, capabilities, stageOptions.thinkingEnabled),
+          : wireMessages(
+              requestMessages,
+              capabilities,
+              protocol === "native-tools" && stageOptions.thinkingEnabled,
+            ),
       stream: profile.streaming,
     };
     if (options.maxTokens)
@@ -267,6 +310,8 @@ export class OpenAICompatibleProvider {
         `${profile.baseURL}/${apiStyle === "responses" ? "responses" : "chat/completions"}`,
         {
           method: "POST",
+          redirect: "error",
+          credentials: "omit",
           headers: {
             "Content-Type": "application/json",
             ...(profile.apiKey ? { Authorization: `Bearer ${profile.apiKey}` } : {}),
@@ -277,7 +322,11 @@ export class OpenAICompatibleProvider {
       );
       if (!response.ok) {
         const text = await response.text();
-        if (protocol === "native-tools" && isUnsupportedTools(response.status, text))
+        if (
+          protocol === "native-tools" &&
+          tools.length &&
+          isUnsupportedTools(response.status, text)
+        )
           throw new ModelProviderError(
             "Endpoint does not support tools",
             "unsupported-tools",
@@ -296,11 +345,17 @@ export class OpenAICompatibleProvider {
           response.status,
         );
       }
+      // Some gateways accept stream=true but return a single JSON payload.
+      const streaming =
+        profile.streaming &&
+        !/^(?:application|text)\/(?:[\w.+-]+\+)?json(?:\s*;|$)/i.test(
+          response.headers?.get?.("content-type") || "",
+        );
       if (apiStyle === "responses") {
         const payload = await readResponses(
           response,
-          profile.streaming,
-          onDelta,
+          streaming,
+          protocol === "native-tools" ? onDelta : undefined,
           activity,
         );
         const parsed = parseJSONResponse(responsesAsChat(payload), protocol, false);
@@ -309,7 +364,7 @@ export class OpenAICompatibleProvider {
           parsed.assistantMessage.responseItems = payload.output;
         return parsed;
       }
-      if (profile.streaming && response.body)
+      if (streaming && response.body)
         return await parseSSE(
           response,
           protocol,
@@ -335,7 +390,16 @@ export class OpenAICompatibleProvider {
           undefined,
           responseStarted,
         );
-      throw error;
+      if (error instanceof ModelProviderError) throw error;
+      // A parser/transport exception may echo response data or a request header.
+      throw new ModelProviderError(
+        error instanceof SyntaxError
+          ? "The model service returned invalid JSON"
+          : "The model request failed. Check the API address, redirects and response format.",
+        "invalid-response",
+        undefined,
+        responseStarted,
+      );
     } finally {
       clearTimeout(timeout);
       clearTimeout(totalTimeout);
@@ -388,78 +452,128 @@ async function parseSSE(
   onActivity?: () => void,
   preserveEmptyReasoning = false,
 ): Promise<ProviderResponse> {
-  const reader = response.body!.getReader() as any;
-  const decoder = new TextDecoder();
-  let buffer = "";
   let text = "";
   let reasoningContent = "";
   let usage: TokenUsage | undefined;
-  const toolParts = new Map<number, any>();
   let finishReason: string | undefined;
-  const consumeEvent = (event: string) => {
-    for (const line of event
-      .split(/\r?\n/)
-      .filter((entry) => entry.startsWith("data:"))) {
-      const data = line.slice(5).trim();
-      if (!data || data === "[DONE]") continue;
-      const chunk = JSON.parse(data);
+  const toolParts = new Map<
+    number,
+    { id: string; type: "function"; function: { name: string; arguments: string } }
+  >();
+  const done = await readEventStream(
+    response,
+    (chunk) => {
       usage = parseTokenUsage(chunk.usage) || usage;
       const choice = chunk.choices?.[0];
-      const delta = choice?.delta || {};
+      if (!choice) return;
+      const delta = choice.delta || choice.message || {};
+      if (delta.function_call) throw invalidCall();
+      if (finishReason && (delta.content || delta.tool_calls?.length))
+        throw new ModelProviderError(
+          "Unexpected data after the final model choice",
+          "invalid-response",
+        );
       if (typeof delta.content === "string") {
         text += delta.content;
-        onDelta?.(delta.content);
+        if (protocol === "native-tools") onDelta?.(delta.content);
       }
       if (typeof delta.reasoning_content === "string") {
         reasoningContent += delta.reasoning_content;
         onReasoningDelta?.(delta.reasoning_content);
       }
-      for (const part of delta.tool_calls || []) {
-        const current = toolParts.get(part.index) || {
-          id: part.id || `tool-${part.index}`,
-          type: "function",
+      const parts = delta.tool_calls || [];
+      if (!Array.isArray(parts)) throw invalidCall();
+      for (const part of parts) {
+        // Some services omit the index for a single call. Never guess among parallel calls.
+        const index =
+          part?.index ?? (parts.length === 1 && toolParts.size <= 1 ? 0 : -1);
+        if (
+          !Number.isSafeInteger(index) ||
+          index < 0 ||
+          !part ||
+          (part.type != null && part.type !== "function")
+        )
+          throw invalidCall();
+        const current = toolParts.get(index) || {
+          id: "",
+          type: "function" as const,
           function: { name: "", arguments: "" },
         };
-        if (part.id) current.id = part.id;
-        if (part.function?.name) current.function.name += part.function.name;
-        if (part.function?.arguments)
-          current.function.arguments += part.function.arguments;
-        toolParts.set(part.index, current);
+        if (part.id) {
+          if (current.id && current.id !== part.id) throw invalidCall();
+          current.id = part.id;
+        }
+        const name = part.function?.name;
+        if (name) {
+          if (typeof name !== "string") throw invalidCall();
+          if (name !== current.function.name) current.function.name += name;
+        }
+        const args = part.function?.arguments;
+        if (args != null) {
+          if (typeof args === "string") current.function.arguments += args;
+          else if (
+            typeof args === "object" &&
+            !Array.isArray(args) &&
+            !current.function.arguments
+          )
+            current.function.arguments = JSON.stringify(args);
+          else throw invalidCall();
+        }
+        toolParts.set(index, current);
       }
-      if (choice?.finish_reason) finishReason = choice.finish_reason;
-    }
-  };
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (value?.byteLength) onActivity?.();
-    buffer += decoder.decode(value, { stream: true });
-    const events = buffer.split(/\r?\n\r?\n/);
-    buffer = events.pop() || "";
-    for (const event of events) consumeEvent(event);
-  }
-  buffer += decoder.decode();
-  if (buffer.trim()) consumeEvent(buffer);
-  if (protocol === "json-actions") {
-    const parsed = parseJSONAction(text);
-    return { ...parsed, reasoningContent, usage };
-  }
-  const toolCalls = [...toolParts.values()].map(parseNativeToolCall);
-  const assistantMessage = providerAssistantMessage(
-    text,
-    reasoningContent,
-    toolParts,
-    preserveEmptyReasoning,
+      if (choice.finish_reason) {
+        validateFinish(choice.finish_reason);
+        finishReason = choice.finish_reason;
+      }
+    },
+    onActivity,
   );
+  if (!done && !finishReason && (toolParts.size || protocol === "json-actions"))
+    throw new ModelProviderError(
+      "Tool stream ended before completion. No action was executed.",
+      "invalid-response",
+      undefined,
+      true,
+    );
+  const calls = [...toolParts]
+    .sort(([a], [b]) => a - b)
+    .map(([index, call], position) => {
+      if (index !== position) throw invalidCall();
+      return call;
+    });
+  if (!text && !calls.length && !reasoningContent)
+    throw new ModelProviderError("Missing model message", "invalid-response");
   return {
+    ...parseJSONResponse(
+      {
+        choices: [
+          {
+            message: {
+              content: text,
+              reasoning_content: reasoningContent,
+              tool_calls: calls,
+            },
+            finish_reason: finishReason,
+          },
+        ],
+      },
+      protocol,
+      preserveEmptyReasoning,
+    ),
     usage,
-    text,
-    reasoningContent,
-    toolCalls,
-    assistantMessage,
-    finishReason,
-    protocol,
   };
+}
+
+function validateFinish(reason?: string) {
+  if (reason != null && !["stop", "tool_calls", "function_call"].includes(reason))
+    throw new ModelProviderError(
+      "Model output was interrupted or limited. No action was executed.",
+      "invalid-response",
+    );
+}
+
+function invalidCall() {
+  return new ModelProviderError("Invalid tool call", "invalid-response");
 }
 
 function parseJSONResponse(
@@ -467,50 +581,82 @@ function parseJSONResponse(
   protocol: "native-tools" | "json-actions",
   preserveEmptyReasoning = false,
 ): ProviderResponse {
-  const message = json?.choices?.[0]?.message;
-  if (!message)
+  const choice = json?.choices?.[0];
+  const message = choice?.message;
+  if (json?.error || !message)
     throw new ModelProviderError("Missing model message", "invalid-response");
+  validateFinish(choice.finish_reason);
   const text = typeof message.content === "string" ? message.content : "";
   const reasoningContent =
     typeof message.reasoning_content === "string" ? message.reasoning_content : "";
+  const usage = parseTokenUsage(json.usage);
+  const raw = message.tool_calls ?? [];
+  if (
+    !Array.isArray(raw) ||
+    message.function_call ||
+    (["tool_calls", "function_call"].includes(choice.finish_reason) && !raw.length)
+  )
+    throw invalidCall();
   if (protocol === "json-actions") {
-    const parsed = parseJSONAction(text);
-    return { ...parsed, reasoningContent, usage: parseTokenUsage(json.usage) };
+    if (raw.length) throw invalidCall();
+    return { ...parseJSONAction(text), reasoningContent, usage };
   }
-  const rawToolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
+  const calls = raw.map(parseNativeToolCall);
   return {
-    usage: parseTokenUsage(json.usage),
+    usage,
     text,
     reasoningContent,
-    toolCalls: rawToolCalls.map(parseNativeToolCall),
+    toolCalls: calls,
     assistantMessage: {
       role: "assistant",
       content: text,
       ...(reasoningContent || preserveEmptyReasoning
         ? { reasoning_content: reasoningContent }
         : {}),
-      ...(rawToolCalls.length ? { tool_calls: rawToolCalls } : {}),
+      ...(calls.length ? { tool_calls: pairedCalls(calls, raw) } : {}),
     },
-    finishReason: json.choices?.[0]?.finish_reason,
+    finishReason: choice.finish_reason,
     protocol,
   };
 }
 
 function parseNativeToolCall(value: any): ToolCall {
-  if (!value?.id || !value.function?.name)
-    throw new ModelProviderError("Invalid tool call", "invalid-response");
-  let args;
-  try {
-    const rawArguments = value.function.arguments;
-    args =
-      rawArguments && typeof rawArguments === "object" && !Array.isArray(rawArguments)
-        ? rawArguments
-        : JSON.parse(rawArguments || "{}");
-  } catch {
-    throw new ModelProviderError("Invalid tool arguments", "invalid-response");
+  if (
+    typeof value?.id !== "string" ||
+    !value.id.trim() ||
+    typeof value.function?.name !== "string" ||
+    !value.function.name.trim() ||
+    (value.type != null && value.type !== "function")
+  )
+    throw invalidCall();
+  let args = value.function.arguments;
+  if (typeof args === "string") {
+    if (!args.trim()) throw invalidCall();
+    try {
+      args = JSON.parse(args);
+    } catch {
+      throw new ModelProviderError("Invalid tool arguments", "invalid-response");
+    }
   }
-  return { id: String(value.id), name: String(value.function.name), arguments: args };
+  if (!args || typeof args !== "object" || Array.isArray(args)) throw invalidCall();
+  return { id: value.id, name: value.function.name, arguments: args };
 }
+
+function pairedCalls(calls: ToolCall[], raw?: any[]) {
+  if (new Set(calls.map((call) => call.id)).size !== calls.length) throw invalidCall();
+  return calls.map((call, index) => ({
+    id: call.id,
+    type: "function",
+    function: {
+      name: call.name,
+      arguments:
+        typeof raw?.[index]?.function?.arguments === "string"
+          ? raw[index].function.arguments
+          : JSON.stringify(call.arguments),
+    },
+  }));
+}
+
 export function parseJSONAction(text: string): ProviderResponse {
   let parsed: any;
   try {
@@ -529,39 +675,28 @@ export function parseJSONAction(text: string): ProviderResponse {
       assistantMessage: { role: "assistant", content: parsed.content },
       protocol: "json-actions",
     };
-  if (parsed?.type === "tool_calls" && Array.isArray(parsed.tool_calls))
+  if (
+    parsed?.type === "tool_calls" &&
+    Array.isArray(parsed.tool_calls) &&
+    parsed.tool_calls.length
+  ) {
+    const calls = parsed.tool_calls.map((call: any) =>
+      parseNativeToolCall({ id: call?.id ?? `tool-${Math.random()}`, function: call }),
+    );
+    // The context fitter keeps a tool result only when paired with its assistant call.
     return {
       text: "",
       reasoningContent: "",
-      toolCalls: parsed.tool_calls
-        .map((call: any) => ({
-          id: String(call.id || `tool-${Math.random()}`),
-          name: String(call.name || ""),
-          arguments: call.arguments,
-        }))
-        .filter((call: ToolCall) => call.name),
-      assistantMessage: { role: "assistant", content: "" },
+      toolCalls: calls,
+      assistantMessage: {
+        role: "assistant",
+        content: "",
+        tool_calls: pairedCalls(calls),
+      },
       protocol: "json-actions",
     };
+  }
   throw new ModelProviderError("Invalid JSON action shape", "invalid-response");
-}
-
-function providerAssistantMessage(
-  content: string,
-  reasoningContent: string,
-  toolParts: Map<number, any>,
-  preserveEmptyReasoning = false,
-): ProviderMessage {
-  const toolCalls = [...toolParts.values()];
-  return {
-    role: "assistant",
-    content,
-    // Zero reasoning characters still require an explicit field in DeepSeek history.
-    ...(reasoningContent || preserveEmptyReasoning
-      ? { reasoning_content: reasoningContent }
-      : {}),
-    ...(toolCalls.length ? { tool_calls: toolCalls } : {}),
-  };
 }
 
 function wireMessages(
@@ -603,14 +738,55 @@ function withJSONProtocol(
       role: "system",
       content: `Return exactly one JSON object, with no markdown or extra text. Either {"type":"assistant","content":"..."} or {"type":"tool_calls","tool_calls":[{"id":"...","name":"...","arguments":{}}]}. Available tools: ${JSON.stringify(tools.map((tool) => tool.function))}`,
     },
-    ...messages,
+    ...messages.map((message): ProviderMessage => {
+      if (message.role === "tool")
+        return {
+          role: "user",
+          content: "Tool result " + message.tool_call_id + ": " + message.content,
+        };
+      if (message.role === "assistant" && message.tool_calls?.length)
+        return {
+          role: "assistant",
+          content: JSON.stringify({
+            type: "tool_calls",
+            tool_calls: message.tool_calls.map(parseNativeToolCall),
+          }),
+        };
+      return { role: message.role, content: message.content };
+    }),
   ];
 }
 function isUnsupportedTools(status: number, text: string): boolean {
+  if (![400, 404, 422].includes(status)) return false;
+  // Never downgrade on invalid arguments, function schemas or tool history.
+  let message = text;
+  try {
+    const payload = JSON.parse(text);
+    const error = payload?.error ?? payload;
+    if (typeof error?.param === "string" && !/^tools?$/i.test(error.param))
+      return false;
+    if (
+      /^tools?$/i.test(error?.param) &&
+      /^(?:unknown|unsupported)_parameter$/i.test(error?.code)
+    )
+      return true;
+    message = typeof error === "string" ? error : String(error?.message || "");
+  } catch {
+    // Some compatible APIs return plain-text errors.
+  }
+  if (
+    /\btools?\s+(?:name|schema|arguments?|parameters?|history|results?|id)\b|\btool_call_id\b/i.test(
+      message,
+    )
+  )
+    return false;
   return (
-    [400, 404, 422].includes(status) &&
-    /tools?|function[_ .-]?call/i.test(text) &&
-    /not support|unsupported|unknown|not allowed|unrecognized/i.test(text)
+    /\b(?:tools?|tool calling|tool calls|function[ _-]call(?:ing|s)?)\b['"`]?\s+(?:(?:is|are)\s+)?(?:not supported|unsupported|not allowed)\b/i.test(
+      message,
+    ) ||
+    /\b(?:unsupported|unknown|unrecognized|not support(?:ed)?|doesn't support)\s+(?:(?:parameter|field|argument)\s*:?\s*)?["'`]?(?:tools|tool calling|tool calls|function[ _-]call(?:ing|s)?)\b(?!\[|\.\w)/i.test(
+      message,
+    )
   );
 }
 function isUnsupportedStream(status: number, text: string): boolean {
@@ -622,17 +798,24 @@ function isUnsupportedStream(status: number, text: string): boolean {
 }
 
 function providerErrorDetail(text: string): string {
-  let value = "";
-  try {
-    const parsed = JSON.parse(text);
-    value = String(parsed?.error?.message || parsed?.message || "");
-  } catch {
-    value = text;
-  }
-  return value
-    .replace(/Bearer\s+\S+/gi, "Bearer [REDACTED]")
-    .replace(/(api[_ -]?key|token)\s*[:=]\s*\S+/gi, "$1=[REDACTED]")
-    .replace(/[\r\n\t]+/g, " ")
-    .trim()
-    .slice(0, 300);
+  // Keep useful diagnostics without copying an untrusted error body to chat history.
+  if (
+    /context_length_exceeded|maximum context length|context window exceeded/i.test(text)
+  )
+    return "Model context limit exceeded";
+  if (/model_not_found|model.*(?:does not exist|not found)/i.test(text))
+    return "Model not found or unavailable";
+  const parameter = [
+    "reasoning_effort",
+    "reasoning_content",
+    "enable_thinking",
+    "thinking",
+    "max_completion_tokens",
+    "max_output_tokens",
+    "max_tokens",
+    "tool_choice",
+    "stream_options",
+    "response_format",
+  ].find((name) => text.includes(name));
+  return parameter ? "Check parameter " + parameter : "";
 }

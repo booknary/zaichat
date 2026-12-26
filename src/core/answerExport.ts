@@ -16,7 +16,9 @@ export function candidateCoverageText(
     counts.total +
     " 篇，尚未在该计划展示 " +
     (counts.total - counts.previewed) +
-    " 篇。本轮跨计划去重后共展示 " +
+    " 篇" +
+    (counts.unavailable ? "，其中 " + counts.unavailable + " 篇刷新时已不可用" : "") +
+    "。本轮跨计划去重后共展示 " +
     counts.turnUnique +
     " 篇。"
   );

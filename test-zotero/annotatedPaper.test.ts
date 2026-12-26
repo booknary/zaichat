@@ -69,6 +69,31 @@ describe("Annotated-paper metadata regression", function () {
         )
       )
         throw new Error("Supplement inventory lost a real child attachment");
+      stage = "read annotations with a linked URL and an unsupported file";
+      const link = new Zotero.Item("attachment");
+      link.libraryID = paper.libraryID;
+      link.parentID = paper.id;
+      link.attachmentLinkMode = Zotero.Attachments.LINK_MODE_LINKED_URL;
+      link.setField("title", "Synthetic link");
+      link.setField("url", "https://example.invalid/metadata");
+      await link.saveTx();
+      const archive = new Zotero.Item("attachment");
+      archive.libraryID = paper.libraryID;
+      archive.parentID = paper.id;
+      archive.attachmentLinkMode = Zotero.Attachments.LINK_MODE_IMPORTED_FILE;
+      archive.attachmentContentType = "application/zip";
+      archive.attachmentPath = "storage:synthetic.zip";
+      await archive.saveTx();
+      const ref = { libraryID: paper.libraryID, itemKey: paper.key };
+      const mixed = await retriever.getItems([ref]);
+      if (
+        mixed.items[0].readWarnings?.includes("annotations") ||
+        mixed.items[0].attachmentRefs?.length !== 4
+      )
+        throw new Error("Mixed attachments degraded field coverage");
+      const highlights = await retriever.listAnnotations(ref);
+      if (highlights.length !== 1 || highlights[0].ref.itemKey !== annotation.key)
+        throw new Error("Mixed attachments lost the PDF highlight");
     } catch (error) {
       // The scaffold transports enumerable fields; native Error fields are lost.
       throw {

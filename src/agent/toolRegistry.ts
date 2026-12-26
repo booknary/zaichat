@@ -1,6 +1,6 @@
 import { identifierMatch } from "./identifier";
 import { compactContextRefs } from "../core/contextManager";
-import { scopeAllowsRef } from "../host/searchScope";
+import { refKey, scopeAllowsRef } from "../host/searchScope";
 import {
   ContextEnvelope,
   EvidenceBudgetState,
@@ -79,6 +79,7 @@ export class ToolRegistry {
   private candidateAttachmentRefs = new Map<string, ZoteroObjectRef>();
   private candidateAttachmentsByItem = new Map<string, ZoteroObjectRef[]>();
   private activePlan?: RetrievalPlan;
+  private planQuery?: string;
   private planRevisionCount = 0;
   private userGuidancePending = false;
 
@@ -87,7 +88,7 @@ export class ToolRegistry {
     this.answerDraft = undefined;
   }
   private candidateObservationCorpus = "";
-  private remainingCandidates: any[] = [];
+  private remainingCandidates: RetrievalCandidate[] = [];
   private pagedSources: SourceReference[] = [];
   private feeds = new FeedReader();
   private direct = new DirectReader();
@@ -101,7 +102,9 @@ export class ToolRegistry {
   private planPreviewKeys = new Set<string>();
   private resumedPaging = false;
   private scopeSignature?: string;
-  private refreshPendingPage = false;
+  private staleCandidates = new Set<RetrievalCandidate>();
+  private unavailableKeys = new Set<string>();
+  private pageBlocked = false;
   private fulltextDeferred = false;
   private exactTitlesResolved = false;
   private poolKeys = new Set<string>();
@@ -126,10 +129,12 @@ export class ToolRegistry {
     const snapshot = keep
       ? {
           plan: this.activePlan,
+          query: this.planQuery,
           remaining: this.remainingCandidates,
           delivered: new Set(this.deliveredKeys),
           planPreviews: new Set(this.planPreviewKeys),
           poolKeys: new Set(this.poolKeys),
+          unavailableKeys: new Set(this.unavailableKeys),
           deferred: this.fulltextDeferred,
           exactTitlesResolved: this.exactTitlesResolved,
         }
@@ -139,14 +144,16 @@ export class ToolRegistry {
     this.scopeSignature = JSON.stringify(scopeItemKeys);
     if (snapshot) {
       this.activePlan = snapshot.plan;
+      this.planQuery = snapshot.query;
       this.remainingCandidates = snapshot.remaining;
       this.deliveredKeys = snapshot.delivered;
       this.planPreviewKeys = snapshot.planPreviews;
       this.poolKeys = snapshot.poolKeys;
+      this.unavailableKeys = snapshot.unavailableKeys;
       this.fulltextDeferred = snapshot.deferred;
       this.exactTitlesResolved = snapshot.exactTitlesResolved;
       this.resumedPaging = true;
-      this.refreshPendingPage = true;
+      this.staleCandidates = new Set(snapshot.remaining);
     }
     return Boolean(snapshot);
   }
@@ -156,6 +163,7 @@ export class ToolRegistry {
       previewed: [...this.poolKeys].filter((key) => this.planPreviewKeys.has(key))
         .length,
       total: this.poolKeys.size,
+      ...(this.unavailableKeys.size ? { unavailable: this.unavailableKeys.size } : {}),
       turnUnique: this.turnDeliveredKeys.size,
     };
   }
@@ -167,6 +175,9 @@ export class ToolRegistry {
       deliveredUniqueInSession: this.deliveredKeys.size,
       remainingCandidates: this.remainingCandidates.length,
       candidatePoolTotal: this.poolKeys.size,
+      ...(this.unavailableKeys.size
+        ? { unavailableInCurrentPool: this.unavailableKeys.size }
+        : {}),
       reviewedInCurrentPool: previewed,
       previewedInCurrentPool: previewed,
       abstractsWithDeliveredText: new Set(
@@ -272,7 +283,7 @@ export class ToolRegistry {
       ),
       definition(
         "expand_search",
-        "Expand the current metadata/semantic identification search to whole-library indexed full text. Use if the first candidates do not establish the requested paper, before concluding no match. Reuses this run's metadata and semantic recall; does not consume the one terminology revision. Previously delivered sources remain valid. No arguments.",
+        "Add indexed full text within the current scope when fulltextDeferred=true. For title identification, follow nextPageInstruction first. Expand directly for text-only clues or an empty pool, and before a no-match verdict. Keeps current sources and the terminology revision. No arguments.",
         { type: "object", properties: {}, additionalProperties: false },
       ),
       definition(
@@ -577,7 +588,9 @@ export class ToolRegistry {
     this.turnDeliveredKeys.clear();
     this.planPreviewKeys.clear();
     this.resumedPaging = false;
-    this.refreshPendingPage = false;
+    this.staleCandidates.clear();
+    this.unavailableKeys.clear();
+    this.pageBlocked = false;
     this.fulltextDeferred = false;
     this.exactTitlesResolved = false;
     this.poolKeys.clear();
@@ -597,6 +610,7 @@ export class ToolRegistry {
     this.candidateAttachmentRefs.clear();
     this.candidateAttachmentsByItem.clear();
     this.activePlan = undefined;
+    this.planQuery = undefined;
     this.planRevisionCount = 0;
     this.userGuidancePending = false;
     this.candidateObservationCorpus = "";
@@ -1019,6 +1033,7 @@ export class ToolRegistry {
           const explicitRevisionReason = String(args.revisionReason || "").trim();
           if (this.userGuidancePending) {
             this.activePlan = undefined;
+            this.planQuery = undefined;
             this.planRevisionCount = 0;
             this.userGuidancePending = false;
           }
@@ -1036,6 +1051,8 @@ export class ToolRegistry {
           query.required = conceptsToLegacyGroups(query.concepts || [], "required");
           query.optional = conceptsToLegacyGroups(query.concepts || [], "optional");
           query.limit = Math.min(query.limit, 18);
+          // Keep the original query local. A paging follow-up is not a search term.
+          this.planQuery = context.userQuery || "";
           this.activePlan = {
             ...query,
             id: createID("plan"),
@@ -1067,7 +1084,9 @@ export class ToolRegistry {
           this.poolKeys = new Set(
             found.items.map((item) => `${item.item.libraryID}:${item.item.itemKey}`),
           );
-          this.remainingCandidates = found.items.slice(18);
+          this.staleCandidates.clear();
+          this.unavailableKeys.clear();
+          this.pageBlocked = false;
           this.pagedSources = found.sources;
           const recalled = this.budgetedCandidates(
             call,
@@ -1121,8 +1140,7 @@ export class ToolRegistry {
               pageDelivered: recalled.resultCount || 0,
               remainingCandidates: this.remainingCandidates.length,
               coverage: this.coverageSummary(),
-              nextPageInstruction:
-                "If a paper matches, verify its title/abstract and finish. Otherwise inspect next_search_results or expand_search when fulltextDeferred=true before a no-match conclusion. These are bounded candidates, not an exhaustive library verdict.",
+              nextPageInstruction: this.pageInstruction(context.evidenceBudget, true),
             },
             planID: this.activePlan.id,
           };
@@ -1149,18 +1167,23 @@ export class ToolRegistry {
               limit: 50,
               scopeItemKeys: context.context?.scopeItemKeys,
             },
-            context.userQuery,
+            this.planQuery ?? context.userQuery,
           );
           this.fulltextDeferred = false;
           this.exactTitlesResolved = false;
           const pending = new Map<string, RetrievalCandidate>();
+          // Expansion precedes pending previews. Preserve both its rank and its match terms.
+          for (const item of found.items)
+            this.unavailableKeys.delete(refKey(item.item));
           for (const item of [...found.items, ...this.remainingCandidates]) {
             const key = `${item.item.libraryID}:${item.item.itemKey}`;
             this.poolKeys.add(key);
-            if (!this.deliveredKeys.has(key)) pending.set(key, item);
+            if (!this.deliveredKeys.has(key) && !pending.has(key))
+              pending.set(key, item);
           }
           this.remainingCandidates = [...pending.values()];
           this.pagedSources = [...this.pagedSources, ...found.sources];
+          await this.refreshNextPage();
           const recalled = this.budgetedCandidates(
             call,
             this.remainingCandidates.slice(0, 18),
@@ -1169,6 +1192,8 @@ export class ToolRegistry {
             "Expanded whole-library indexed-fulltext recall",
           );
           this.remainingCandidates.splice(0, recalled.resultCount || 0);
+          this.pageBlocked =
+            !recalled.resultCount && this.remainingCandidates.length > 0;
           this.registerVerifiedMetadata(this.pagedSources, recalled);
           this.rememberCandidateVocabulary(recalled);
           return {
@@ -1177,6 +1202,7 @@ export class ToolRegistry {
             content: {
               ...(recalled.content as object),
               discovery: found.discovery,
+              nextPageInstruction: this.pageInstruction(context.evidenceBudget),
               pageAvailable: (recalled.content as any).totalAvailable,
               totalAvailable: this.poolKeys.size,
               pageDelivered: recalled.resultCount || 0,
@@ -1189,28 +1215,7 @@ export class ToolRegistry {
           if (Object.keys(args).length)
             throw new Error("next_search_results takes no arguments");
           if (!this.activePlan) throw new Error("Create a plan_search first");
-          if (this.refreshPendingPage) {
-            // Restore queue identity only; metadata and citation IDs must be fresh.
-            const refreshed: RetrievalCandidate[] = [];
-            const sources: SourceReference[] = [];
-            for (
-              let offset = 0;
-              offset < this.remainingCandidates.length;
-              offset += 8
-            ) {
-              const found = await this.retriever.getItems(
-                this.remainingCandidates
-                  .slice(offset, offset + 8)
-                  .map((item) => item.item),
-              );
-              refreshed.push(...found.items);
-              sources.push(...found.sources);
-            }
-            this.remainingCandidates = refreshed;
-            this.pagedSources = sources;
-            this.refreshPendingPage = false;
-          }
-          if (candidateAllowance(context.evidenceBudget) < 3_000)
+          if (this.pageBlocked || candidateAllowance(context.evidenceBudget) < 3_000)
             return result(
               call,
               true,
@@ -1224,6 +1229,7 @@ export class ToolRegistry {
               },
               "Candidate browsing paused; remaining budget reserved for verification",
             );
+          await this.refreshNextPage();
           const page = this.remainingCandidates.slice(0, 18);
           const recalled = this.budgetedCandidates(
             call,
@@ -1239,6 +1245,7 @@ export class ToolRegistry {
           );
           const delivered = (recalled.content as any).items.length;
           this.remainingCandidates.splice(0, delivered);
+          this.pageBlocked = !delivered && this.remainingCandidates.length > 0;
           this.registerVerifiedMetadata(this.pagedSources, recalled);
           this.rememberCandidateVocabulary(recalled);
           recalled.content = {
@@ -1248,8 +1255,7 @@ export class ToolRegistry {
             pageDelivered: delivered,
             remainingCandidates: this.remainingCandidates.length,
             coverage: this.coverageSummary(),
-            instruction:
-              "Review these candidates independently of earlier rejected examples. Verify promising titles/abstracts; do not mistake no delivered evidence for no library match.",
+            nextPageInstruction: this.pageInstruction(context.evidenceBudget),
           };
           recalled.planID = this.activePlan.id;
           recalled.retrievalTrace = ((recalled.content as any).items || []).map(
@@ -1538,14 +1544,28 @@ export class ToolRegistry {
           );
         }
         case "list_item_annotations": {
-          const items = await this.retriever.listAnnotations(parseRef(args.ref));
-          return this.budgetedResult(
+          let incomplete = false;
+          const items = await this.retriever.listAnnotations(parseRef(args.ref), () => {
+            incomplete = true;
+          });
+          const read = this.budgetedResult(
             call,
             items,
             context.evidenceBudget,
             12_000,
-            "Read item annotations",
+            incomplete ? "Read item annotations (partial)" : "Read item annotations",
           );
+          if (incomplete) {
+            read.content = {
+              ...(read.content as object),
+              ...(!items.length && { evidenceDelivery: "read-incomplete" }),
+              readWarnings: ["annotations"],
+              instruction: read.truncated
+                ? "Some annotations failed to load and the budget limited delivery. Report partial coverage; do not infer absence."
+                : "Partial read. Do not infer absence.",
+            };
+          }
+          return read;
         }
         case "list_collections": {
           const items = await this.retriever.listCollections();
@@ -1679,6 +1699,7 @@ export class ToolRegistry {
             args.evidenceInsufficient === true &&
             !sourceIDs.length &&
             this.remainingCandidates.length &&
+            !this.pageBlocked &&
             candidateAllowance(context.evidenceBudget) >= 3_000
           )
             throw new Error(
@@ -2385,6 +2406,51 @@ export class ToolRegistry {
       evidenceCharsUsed: fitted.usedChars,
       truncated: fitted.truncated,
     };
+  }
+
+  // A follow-up may stop after a single page. Restore only the identities that
+  // can enter the existing 18-candidate window, in the original ranked order.
+  private async refreshNextPage(): Promise<void> {
+    if (!this.staleCandidates.size) return;
+    let index = 0;
+    while (index < Math.min(18, this.remainingCandidates.length)) {
+      if (!this.staleCandidates.has(this.remainingCandidates[index])) {
+        index++;
+        continue;
+      }
+      const batch: RetrievalCandidate[] = [];
+      for (const item of this.remainingCandidates.slice(
+        index,
+        Math.min(index + 8, 18),
+      )) {
+        if (!this.staleCandidates.has(item)) break;
+        batch.push(item);
+      }
+      const fresh = await this.retriever.getItems(batch.map((item) => item.item));
+      const byKey = new Map(fresh.items.map((item) => [refKey(item.item), item]));
+      const replacements = batch.flatMap((old) => byKey.get(refKey(old.item)) || []);
+      for (const old of batch) {
+        this.staleCandidates.delete(old);
+        if (!byKey.has(refKey(old.item))) this.unavailableKeys.add(refKey(old.item));
+      }
+      this.remainingCandidates.splice(index, batch.length, ...replacements);
+      this.pagedSources.push(...fresh.sources);
+      index += replacements.length;
+    }
+  }
+
+  private pageInstruction(budget: EvidenceBudgetState, first = false): string {
+    const allowance = candidateAllowance(budget);
+    if (allowance < 3_000 || this.pageBlocked)
+      return "Stop paging. Verify delivered sources or report incomplete coverage. A limited preview cannot establish absence.";
+    if (this.fulltextDeferred && !this.exactTitlesResolved) {
+      if (first && this.remainingCandidates.length && allowance >= 8_000 + 3_000)
+        return "Verify promising matches first. If identification is unresolved, prefer one next_search_results page from local recall, then expand_search before no-match. Expand directly for a full-text clue.";
+      return "Verify promising matches first. If unresolved, use expand_search before no-match. Keep the same plan.";
+    }
+    return this.remainingCandidates.length
+      ? "Verify promising matches first. If still unresolved, use next_search_results. Stop once supported."
+      : "No pending local page. Verify delivered sources. This bounded pool cannot establish library-wide absence.";
   }
 
   private registerVerifiedMetadata(

@@ -1,17 +1,15 @@
-import React, {
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import React, { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { flushSync } from "react-dom";
+import { ConversationFind } from "./ConversationFind";
+import { useChatScroll } from "./useChatScroll";
+import { handleDialogKey } from "./dialogKeyboard";
 import { groupSources } from "./sourceGroups";
 import { PaperCards } from "./PaperCards";
 export { SourceCard } from "./PaperCards";
 import { ChatManager } from "../core/chatManager";
-import { AvailableContext } from "../core/contextManager";
+import { AvailableContext, reconcileContext } from "../core/contextManager";
 import { reasoningLabel } from "../agent/providerCapabilities";
-import { ModelProfile, SourceReference } from "../core/types";
+import { ModelProfile, PendingWriteBatch, SourceReference } from "../core/types";
 import { compactAgentEvents } from "./agentEvents";
 import { evidenceCoverage } from "./evidenceCoverage";
 import { MessageText } from "./MessageText";
@@ -19,7 +17,7 @@ import { HistoryPanel } from "./HistoryPanel";
 import { QuickSwitch } from "./QuickSwitch";
 import { ModelPicker, ModelSelection } from "./ModelPicker";
 import { conversationUsage } from "../agent/tokenUsage";
-import { useMenuText } from "./menuLocale";
+import { profileLabel, useMenuText } from "./menuLocale";
 import { AnswerActions } from "./AnswerActions";
 import { quickTasks, taskLabel } from "./quickTasks";
 import { displayTitle, userView } from "../core/quickTasks";
@@ -33,6 +31,16 @@ const iconPaths = {
   rename: "m15 5 4 4M4 20l4-1L21 6l-4-4L4 15z",
   add: "M12 4v16M4 12h16",
   window: "M10 5H4v15h15v-6M14 3h7v7M21 3l-10 10",
+  find: "M16 16l5 5M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0",
+  summarize: "M5 3h10l4 4v14H5z M14 3v5h5M9 12h6M9 16h4",
+  compare: "M10 5H3v14h7zM21 5h-7v14h7z",
+  methods: "M3 6h6M3 11h4M3 16h6M12 12l3 3 6-7",
+};
+const taskHints = {
+  find: "Topic, title or author",
+  summarize: "Key findings and limits",
+  compare: "Similarities and differences",
+  methods: "Check against the source",
 };
 function HeaderIcon({ name }: { name: keyof typeof iconPaths }) {
   return (
@@ -94,8 +102,34 @@ export function ChatApp({
   const uiWindow = () => shellRef.current?.ownerDocument?.defaultView || win;
   const [editing, setEditing] = useState<{ id: string; text: string }>();
   const [editError, setEditError] = useState("");
+  const [checkingEdit, setCheckingEdit] = useState(false);
   const editRef = useRef<HTMLTextAreaElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  const contextDialog = useRef<HTMLDivElement>(null);
+  const returnTo = useRef<HTMLElement | null>(null);
+  const findToggle = useRef<HTMLButtonElement>(null);
+  const draftKey = snapshot.active?.id || "new";
+  const [findKey, setFindKey] = useState<string>();
+  const finding = findKey === draftKey;
+  const findOrigin = useRef<HTMLElement | null>(null);
+  const closeFind = () => {
+    setFindKey(undefined);
+    const origin = findOrigin.current;
+    (origin?.isConnected && shellRef.current?.contains(origin)
+      ? origin
+      : findToggle.current
+    )?.focus({ preventScroll: true });
+  };
+  const openFind = () => {
+    if (!finding)
+      findOrigin.current = shellRef.current?.ownerDocument
+        ?.activeElement as HTMLElement | null;
+    setFindKey(draftKey);
+    const input =
+      shellRef.current?.querySelector<HTMLInputElement>(".zaichat-find input");
+    input?.focus();
+    input?.select();
+  };
   const [citation, setCitation] = useState<{
     messageID: string;
     sourceID: string;
@@ -116,6 +150,7 @@ export function ChatApp({
       onLocate(source);
       return;
     }
+    flushSync(() => setCitation({ messageID, sourceID: source.sourceID, trigger }));
     for (
       let parent = target.parentElement;
       parent && parent !== shellRef.current;
@@ -123,7 +158,6 @@ export function ChatApp({
     ) {
       if (parent.localName === "details") parent.setAttribute("open", "");
     }
-    setCitation({ messageID, sourceID: source.sourceID, trigger });
     const excerpt = target.closest(".zaichat-evidence-passage")?.querySelector("p");
     if (excerpt) excerpt.scrollTop = 0;
     target.focus({ preventScroll: true });
@@ -143,33 +177,103 @@ export function ChatApp({
     setModelOpen(undefined);
     modelToggle.current?.focus();
   };
-  const messagesRef = useRef<HTMLDivElement>(null);
-  const positions = useRef(new Map<string, number>());
   const [drafts, setDrafts] = useState<Record<string, string>>({});
-  const draftKey = snapshot.active?.id || "new";
   const draft = drafts[draftKey] || "";
   const [modes, setModes] = useState<Record<string, QuickTaskID | undefined>>({});
   const task = quickTasks.find((item) => item.id === modes[draftKey]);
   const setTask = (id?: QuickTaskID) => setModes((old) => ({ ...old, [draftKey]: id }));
   const title = snapshot.active ? displayTitle(snapshot.active) : "";
   const lastMessage = snapshot.active?.messages.at(-1);
+  const { messagesRef, away, latest } = useChatScroll(
+    draftKey,
+    Boolean(snapshot.active?.branchOf),
+    lastMessage?.id,
+    snapshot.streamingText,
+    finding,
+  );
+  useEffect(() => {
+    if (contextOpen)
+      contextDialog.current
+        ?.querySelector<HTMLElement>(
+          "input:not(:disabled),.zaichat-dialog-actions button",
+        )
+        ?.focus({ preventScroll: true });
+  }, [contextOpen]);
+  const rememberFocus = () => {
+    returnTo.current = shellRef.current?.ownerDocument!
+      .activeElement as HTMLElement | null;
+  };
+  const dismissDialog = () => {
+    setEditing(undefined);
+    setContextOpen(false);
+    const previous = returnTo.current;
+    (previous?.isConnected && shellRef.current?.contains(previous)
+      ? previous
+      : composerRef.current
+    )?.focus({ preventScroll: true });
+  };
   useEffect(() => {
     const input = composerRef.current;
-    if (input) {
+    if (!input) return;
+    let width = input.clientWidth;
+    const measure = () => {
       input.style.height = "auto";
       input.style.height = Math.min(150, input.scrollHeight + 2) + "px";
-    }
+    };
+    measure();
+    const view = input.ownerDocument?.defaultView;
+    if (!view?.ResizeObserver) return;
+    const observer = new view.ResizeObserver(() => {
+      if (width === input.clientWidth) return;
+      width = input.clientWidth;
+      measure();
+    });
+    observer.observe(input);
+    return () => observer.disconnect();
   }, [draft, draftKey, task]);
   const setDraft = (value: string) =>
     setDrafts((previous) => ({ ...previous, [draftKey]: value }));
   const [followUpMode, setFollowUpMode] = useState<"steer" | "queue">("steer");
   const [selectedContext, setSelectedContext] = useState<AvailableContext[]>([]);
-  const [contextTick, setContextTick] = useState(0);
-  const available = useMemo(
-    () => manager.availableContext(win),
-    [manager, win, contextTick, snapshot.active?.id],
+  const [choices, setChoices] = useState<AvailableContext[]>([]);
+  const [contextNotice, setContextNotice] = useState("");
+  const [sendError, setSendError] = useState("");
+  const accepting = useRef(false);
+  const available = [
+    ...selectedContext.filter((entry) => !choices.some((x) => x.id === entry.id)),
+    ...choices,
+  ];
+  const refreshContext = () => {
+    const latest = manager.availableContext(win);
+    const refreshed = reconcileContext(selectedContext, latest);
+    const changed = refreshed.length !== selectedContext.length;
+    setChoices(latest);
+    setSelectedContext(refreshed);
+    setContextNotice(
+      changed ? t("Reader selection changed. Check the new text to attach it.") : "",
+    );
+    return changed;
+  };
+  const checkSelection = () => {
+    if (selectedContext.some((e) => e.kind === "selection") && refreshContext())
+      throw new Error(t("Reader selection changed. Check the new text to attach it."));
+  };
+  const openContext = () => {
+    rememberFocus();
+    refreshContext();
+    setContextOpen(true);
+  };
+  const blocked = Boolean(snapshot.pendingBatch || snapshot.writing);
+  const parent = snapshot.conversations.find(
+    (row) => row.id === snapshot.active?.branchOf?.conversationID && !row.unreadable,
   );
+  const original = snapshot.active?.messages.find((m) => m.id === editing?.id);
+  const editScope = original?.contextRefs
+    ? original.contextRefs.searchScope
+    : snapshot.active?.searchScope;
   const profile = getProfile();
+  const cachedProtocol =
+    profile?.protocol === "auto" && manager.getCachedProtocol?.(profile);
   const usage = conversationUsage(snapshot.active);
   const modelLabel = profile
     ? profile.model + " · " + t(reasoningLabel(profile))
@@ -177,14 +281,18 @@ export function ChatApp({
   const activeRun =
     snapshot.running && snapshot.runningConversationID === snapshot.active?.id;
   useEffect(() => {
-    if (messagesRef.current)
-      messagesRef.current.scrollTop = positions.current.get(draftKey) || 0;
+    setFindKey(undefined);
     setCitation(undefined);
     setSelectedContext([]);
+    setChoices([]);
+    setContextNotice("");
+    setSendError("");
+    setEditing(undefined);
     setContextOpen(false);
   }, [draftKey]);
 
   const send = async (mode = followUpMode, reply?: string) => {
+    if (blocked || accepting.current) return;
     const selectedProfile = getProfile();
     if (!selectedProfile) {
       onOpenSettings();
@@ -193,11 +301,29 @@ export function ChatApp({
     const value = reply ?? draft;
     if (!value.trim()) return;
     const chosen = reply === undefined && !snapshot.question ? task?.id : undefined;
-    if (reply === undefined) {
-      setDraft("");
-      if (chosen) setTask();
-    }
+    accepting.current = true;
+    setSendError("");
+    let accepted = false;
+    const clearAccepted = () => {
+      if (accepted) return;
+      accepted = true;
+      accepting.current = false;
+      if (manager.getSnapshot().active?.id === draftKey && !snapshot.running) {
+        setFindKey(undefined);
+        latest();
+      }
+      setSelectedContext([]);
+      setChoices([]);
+      setContextOpen(false);
+      if (reply !== undefined) return;
+      setDrafts((old) => (old[draftKey] === value ? { ...old, [draftKey]: "" } : old));
+      if (chosen)
+        setModes((old) =>
+          old[draftKey] === chosen ? { ...old, [draftKey]: undefined } : old,
+        );
+    };
     try {
+      checkSelection();
       await manager.submit(
         value,
         selectedContext,
@@ -206,26 +332,40 @@ export function ChatApp({
         getSettings(),
         snapshot.question ? "steer" : mode,
         chosen,
+        clearAccepted,
       );
+      clearAccepted();
     } catch (error) {
-      if (chosen) setModes((old) => ({ ...old, [draftKey]: old[draftKey] || chosen }));
-      setDrafts((previous) =>
-        previous[draftKey] ? previous : { ...previous, [draftKey]: value },
-      );
-      uiWindow().alert(error instanceof Error ? error.message : String(error));
+      if (!accepted) accepting.current = false;
+      if (manager.getSnapshot().active?.id === draftKey)
+        setSendError(t(error instanceof Error ? error.message : String(error)));
     }
   };
 
   const rerun = (messageID: string, current: string) => {
+    rememberFocus();
     setEditError("");
     setEditing({ id: messageID, text: current });
   };
   const submitEdit = async () => {
     const selectedProfile = getProfile();
-    if (!editing?.text.trim() || !selectedProfile) return;
+    if (!editing?.text.trim() || accepting.current || blocked) return;
+    if (!selectedProfile) return onOpenSettings();
     const message = editing;
-    setEditing(undefined);
+    accepting.current = true;
+    setCheckingEdit(true);
+    let accepted = false;
+    const clearAccepted = () => {
+      if (accepted) return;
+      accepted = true;
+      accepting.current = false;
+      setCheckingEdit(false);
+      setEditing(undefined);
+      setSelectedContext([]);
+      setChoices([]);
+    };
     try {
+      checkSelection();
       await manager.editAndRerun(
         message.id,
         message.text,
@@ -233,15 +373,41 @@ export function ChatApp({
         selectedProfile,
         getSettings().systemPrompt,
         getSettings(),
+        clearAccepted,
       );
+      clearAccepted();
     } catch (error) {
-      setEditing(message);
-      setEditError(error instanceof Error ? error.message : String(error));
+      if (!accepted) accepting.current = false;
+      if (!accepted) setCheckingEdit(false);
+      if (!accepted && manager.getSnapshot().active?.id === draftKey)
+        setEditError(t(error instanceof Error ? error.message : String(error)));
     }
   };
 
   return (
-    <div className="zaichat-shell" ref={shellRef}>
+    <div
+      className="zaichat-shell"
+      ref={shellRef}
+      onKeyDown={(event) => {
+        if (
+          !lastMessage ||
+          event.defaultPrevented ||
+          !(event.ctrlKey || event.metaKey) ||
+          event.altKey ||
+          event.shiftKey ||
+          event.key.toLowerCase() !== "f" ||
+          event.nativeEvent.isComposing ||
+          event.currentTarget.querySelector(
+            '[aria-modal="true"],.zaichat-select-menu',
+          ) ||
+          (event.target as Element).closest(".zaichat-history-dialog")
+        )
+          return;
+        event.preventDefault();
+        event.stopPropagation();
+        openFind();
+      }}
+    >
       <div className="zaichat-header">
         <img
           className="zaichat-brand-icon"
@@ -275,6 +441,18 @@ export function ChatApp({
             {profile && <span aria-hidden="true">▾</span>}
           </button>
         </div>
+        {lastMessage && (
+          <button
+            className="zaichat-icon-button zaichat-find-toggle"
+            ref={findToggle}
+            aria-label={t("Find in this chat")}
+            aria-expanded={finding}
+            title={t("Find in this chat") + " · Ctrl/Cmd+F"}
+            onClick={() => (finding ? closeFind() : openFind())}
+          >
+            <HeaderIcon name="find" />
+          </button>
+        )}
         <button
           className="zaichat-icon-button"
           title={t("Rename")}
@@ -299,7 +477,10 @@ export function ChatApp({
             className="zaichat-icon-button"
             title={t("切换侧栏 / 独立窗口")}
             aria-label={t("切换显示方式")}
-            onClick={onToggleDisplay}
+            onClick={() => {
+              if (finding) flushSync(() => setFindKey(undefined));
+              onToggleDisplay();
+            }}
           >
             <HeaderIcon name="window" />
           </button>
@@ -313,6 +494,7 @@ export function ChatApp({
             entries={snapshot.conversations}
             activeID={snapshot.active?.id}
             runningID={snapshot.running ? snapshot.runningConversationID : undefined}
+            pendingIDs={snapshot.pendingConversationIDs}
             close={() => {
               setHistoryOpen(false);
               historyToggle.current?.focus();
@@ -326,19 +508,36 @@ export function ChatApp({
           />
         )}
         <div className="zaichat-main">
-          <div
-            className="zaichat-messages"
-            ref={messagesRef}
-            onScroll={(event) =>
-              positions.current.set(draftKey, event.currentTarget.scrollTop)
-            }
-          >
+          {finding && (
+            <ConversationFind
+              key={draftKey}
+              messages={messagesRef}
+              close={closeFind}
+              revision={lastMessage?.id || ""}
+            />
+          )}
+          {parent && (
+            <div className="zaichat-branch">
+              <span>{t("Branch")}</span>
+              <button
+                title={parent.title}
+                onClick={() => manager.selectConversation(parent.id)}
+              >
+                <span>{t("Back to {title}", { title: parent.title })}</span>
+              </button>
+            </div>
+          )}
+          <div className="zaichat-messages" ref={messagesRef} tabIndex={0}>
             {!snapshot.active?.messages.length && (
               <div className="zaichat-empty-state">
                 <img src={`${rootURI}content/icons/icon48.png`} alt="" />
                 <strong>{t("Ask your library")}</strong>
                 <p>
-                  {t("Find, compare, summarize, or organize papers in My Library.")}
+                  {t(
+                    profile
+                      ? "Choose a task or type your question below."
+                      : "Find, compare, summarize, or organize papers in My Library.",
+                  )}
                 </p>
                 {profile && (
                   <div className="zaichat-start-tasks">
@@ -346,12 +545,16 @@ export function ChatApp({
                       <button
                         key={entry.id}
                         aria-pressed={task?.id === entry.id}
+                        aria-label={t(entry.label)}
+                        title={t(taskHints[entry.id])}
                         onClick={() => {
                           setTask(task?.id === entry.id ? undefined : entry.id);
                           composerRef.current?.focus();
                         }}
                       >
-                        {t(entry.label)}
+                        <HeaderIcon name={entry.id} />
+                        <span>{t(entry.label)}</span>
+                        <small>{t(taskHints[entry.id])}</small>
                       </button>
                     ))}
                   </div>
@@ -369,7 +572,7 @@ export function ChatApp({
               .map((message) => answerView(userView(message)))
               .map((message) => (
                 <div
-                  key={message.id}
+                  key={draftKey + ":" + message.id}
                   className={`zaichat-message ${message.error ? "zaichat-error" : ""}`}
                   data-role={message.role}
                   data-papers={Boolean(message.sourceRefs?.length)}
@@ -407,7 +610,7 @@ export function ChatApp({
                           }
                         />
                       ) : (
-                        <div>{message.displayText}</div>
+                        <div className="zaichat-user-text">{message.displayText}</div>
                       )}
                     </div>
                     {message.role === "assistant" && message.displayText.trim() && (
@@ -418,21 +621,18 @@ export function ChatApp({
                           !snapshot.running &&
                           snapshot.active?.messages.some((m) => m.role === "user")
                             ? () => {
-                                const selectedProfile = getProfile();
-                                if (selectedProfile)
-                                  void manager.regenerate(
-                                    selectedContext,
-                                    selectedProfile,
-                                    getSettings().systemPrompt,
-                                    getSettings(),
-                                  );
-                                else onOpenSettings();
+                                const prior = snapshot.active?.messages.findLast(
+                                  (m) =>
+                                    m.role === "user" &&
+                                    (!m.delivery || m.delivery === "applied"),
+                                );
+                                if (prior) rerun(prior.id, userView(prior).displayText);
                               }
                             : undefined
                         }
                         manager={manager}
                         window={win}
-                        disabled={snapshot.running || Boolean(snapshot.pendingBatch)}
+                        disabled={snapshot.running || blocked}
                         copy={(value) => copyText(uiWindow(), value)}
                       />
                     )}
@@ -518,7 +718,10 @@ export function ChatApp({
                     ) : null}
                     {message.role === "user" && !snapshot.running && (
                       <div className="zaichat-message-actions">
-                        <button onClick={() => rerun(message.id, message.displayText)}>
+                        <button
+                          disabled={blocked}
+                          onClick={() => rerun(message.id, message.displayText)}
+                        >
                           {t("编辑并重试")}
                         </button>
                       </div>
@@ -539,7 +742,7 @@ export function ChatApp({
                         citation?.trigger.scrollIntoView({ block: "center" });
                         setCitation(undefined);
                       }}
-                      disabled={snapshot.running || Boolean(snapshot.pendingBatch)}
+                      disabled={snapshot.running || blocked}
                       onFollow={(ids, compare) => {
                         try {
                           manager.useAnswerPapers(message.id, ids);
@@ -572,14 +775,32 @@ export function ChatApp({
               </div>
             )}
             {snapshot.pendingBatch && (
-              <ApprovalCard manager={manager} batch={snapshot.pendingBatch} />
+              <ApprovalCard
+                key={snapshot.pendingBatch.id}
+                manager={manager}
+                batch={snapshot.pendingBatch}
+                disabled={Boolean(snapshot.writing || activeRun)}
+              />
             )}
             {snapshot.operations
               .filter((record) => record.status === "executed")
               .map((record) => (
                 <div key={record.id} className="zaichat-card">
                   <span>{t("Write completed")}</span>{" "}
-                  <button onClick={() => manager.undo(record.id)}>{t("Undo")}</button>
+                  <button
+                    disabled={blocked || activeRun}
+                    onClick={() =>
+                      void manager
+                        .undo(record.id)
+                        .catch((error) =>
+                          uiWindow().alert(
+                            t(error instanceof Error ? error.message : String(error)),
+                          ),
+                        )
+                    }
+                  >
+                    {t("Undo")}
+                  </button>
                 </div>
               ))}
           </div>
@@ -663,40 +884,74 @@ export function ChatApp({
                       </button>
                     </div>
                   ))}
-                  {!snapshot.running && (
+                  {!snapshot.running && !blocked && (
                     <button
+                      className="zaichat-resume"
                       onClick={() => {
                         const selectedProfile = getProfile();
-                        if (selectedProfile)
-                          void manager
-                            .resumeQueued(
-                              selectedProfile,
-                              getSettings().systemPrompt,
-                              getSettings(),
-                            )
-                            .catch((error) => uiWindow().alert(String(error)));
+                        if (!selectedProfile) return onOpenSettings();
+                        void manager
+                          .resumeQueued(
+                            selectedProfile,
+                            getSettings().systemPrompt,
+                            getSettings(),
+                          )
+                          .catch((error) =>
+                            uiWindow().alert(
+                              t(error instanceof Error ? error.message : String(error)),
+                            ),
+                          );
                       }}
                     >
                       {t("Resume queue")}
+                      {profile && (
+                        <small>
+                          {new URL(profile.baseURL).host} · {profile.model}
+                        </small>
+                      )}
                     </button>
                   )}
                 </details>
               )}
             </div>
-            {!snapshot.running && snapshot.status !== "Ready" && (
-              <div
-                className="zaichat-status"
-                role="status"
-                data-warning={[
-                  "Completed with tool errors",
-                  "failed",
-                  "Partial evidence",
-                ].includes(snapshot.status)}
-              >
-                <span className="zaichat-status-dot" />
-                <span>{t(snapshot.status)}</span>
+            {sendError && (
+              <div className="zaichat-send-error" role="alert">
+                <span>{sendError}</span>
+                <button aria-label={t("关闭")} onClick={() => setSendError("")}>
+                  ×
+                </button>
               </div>
             )}
+            {snapshot.pendingBatch && (
+              <button
+                className="zaichat-review-link"
+                onClick={() => {
+                  const card =
+                    shellRef.current?.querySelector<HTMLElement>(".zaichat-approval");
+                  card?.focus({ preventScroll: true });
+                  card?.scrollIntoView({ block: "center" });
+                }}
+              >
+                {t("Review pending changes to continue")}
+              </button>
+            )}
+            {!sendError &&
+              !snapshot.pendingBatch &&
+              !snapshot.running &&
+              snapshot.status !== "Ready" && (
+                <div
+                  className="zaichat-status"
+                  role="status"
+                  data-warning={[
+                    "Completed with tool errors",
+                    "failed",
+                    "Partial evidence",
+                  ].includes(snapshot.status)}
+                >
+                  <span className="zaichat-status-dot" />
+                  <span>{t(snapshot.status)}</span>
+                </div>
+              )}
             <div className="zaichat-task-bar">
               <SelectMenu
                 label={t("Search scope")}
@@ -774,13 +1029,46 @@ export function ChatApp({
                   </button>
                 )}
               </div>
+              {away && (
+                <button
+                  type="button"
+                  className="zaichat-latest"
+                  title={t("Jump to latest")}
+                  aria-label={t("Jump to latest")}
+                  onClick={() => {
+                    latest();
+                    messagesRef.current?.focus({ preventScroll: true });
+                  }}
+                >
+                  <span aria-hidden="true">↓</span>
+                  <span>{t("Latest")}</span>
+                </button>
+              )}
               <details
                 className="zaichat-token-usage"
                 title={t(
                   "本对话保留记录中，已完成请求由提供商报告的输入+输出累计；不是当前上下文大小或账单。旧记录、失败请求及未报告用量的请求可能缺失。",
                 )}
               >
-                <summary aria-label={t("Token usage")}>◴</summary>
+                <summary aria-label={t("Token usage")}>
+                  <svg viewBox="0 0 20 20" aria-hidden="true">
+                    <circle
+                      cx="10"
+                      cy="10"
+                      r="7.5"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.5"
+                    />
+                    <path
+                      d="M10 2.5V10h7.5"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.5"
+                    />
+                  </svg>
+                  <span>{t("Token usage")}</span>
+                </summary>
                 <div>
                   {profile && (
                     <div>
@@ -791,6 +1079,13 @@ export function ChatApp({
                           "json-actions": "Strict JSON actions",
                         }[profile.protocol],
                       )}
+                      {cachedProtocol &&
+                        " · " +
+                          t(
+                            cachedProtocol === "native-tools"
+                              ? "Native tools"
+                              : "Strict JSON actions",
+                          )}
                     </div>
                   )}
                   {usage.reported
@@ -808,9 +1103,29 @@ export function ChatApp({
             </div>
             <div className="zaichat-composer">
               {selectedContext.length > 0 && (
-                <span className="zaichat-context-summary">
-                  {selectedContext.map((entry) => entry.label).join(", ")}
-                </span>
+                <div className="zaichat-attached">
+                  <button
+                    className="zaichat-context-summary"
+                    onClick={openContext}
+                    title={selectedContext.map((e) => e.label).join("\n")}
+                  >
+                    <span>
+                      {t("Next message only · {count}", {
+                        count: selectedContext.length,
+                      })}{" "}
+                      · {selectedContext.map((entry) => entry.label).join(", ")}
+                    </span>
+                  </button>
+                  <button
+                    aria-label={t("Clear")}
+                    onClick={() => {
+                      setSelectedContext([]);
+                      setSendError("");
+                    }}
+                  >
+                    ×
+                  </button>
+                </div>
               )}
               <textarea
                 ref={composerRef}
@@ -853,11 +1168,17 @@ export function ChatApp({
                   className="zaichat-context-button"
                   title={t("Choose context")}
                   aria-label={t("Choose context")}
-                  onClick={() => setContextOpen(true)}
+                  onClick={openContext}
                 >
-                  ＋{selectedContext.length ? ` (${selectedContext.length})` : ""}
+                  <HeaderIcon name="add" />
+                  {!activeRun && <span>{t("Add context")}</span>}
                 </button>
-                {snapshot.running && (
+                {!activeRun && !snapshot.running && !snapshot.question && (
+                  <span className="zaichat-input-hint">
+                    {t("Enter to send · Shift+Enter for a new line")}
+                  </span>
+                )}
+                {activeRun && (
                   <button
                     className="zaichat-stop-button"
                     onClick={() => manager.stop()}
@@ -878,7 +1199,7 @@ export function ChatApp({
                 )}
                 <button
                   className="zaichat-send-button zaichat-primary-button"
-                  disabled={!draft.trim()}
+                  disabled={!draft.trim() || blocked}
                   onClick={() => void send()}
                 >
                   {t(
@@ -903,12 +1224,11 @@ export function ChatApp({
       {editing && (
         <div
           className="zaichat-dialog-backdrop"
-          onKeyDown={(event) => {
-            if (event.key === "Escape") {
-              event.stopPropagation();
-              setEditing(undefined);
-            }
-          }}
+          onKeyDown={(event) =>
+            handleDialogKey(event, () => {
+              if (!checkingEdit) dismissDialog();
+            })
+          }
         >
           <div
             className="zaichat-dialog zaichat-edit-dialog"
@@ -918,25 +1238,60 @@ export function ChatApp({
           >
             <div className="zaichat-dialog-header">
               <strong>{t("Edit message")}</strong>
-              <button aria-label={t("关闭")} onClick={() => setEditing(undefined)}>
+              <button
+                disabled={checkingEdit}
+                aria-label={t("关闭")}
+                onClick={dismissDialog}
+              >
                 ×
               </button>
             </div>
+            <div className="zaichat-branch-info">
+              <strong>{t("Start a branch and keep the original chat")}</strong>
+              <span title={profile ? profileLabel(profile) : undefined}>
+                {profile ? profileLabel(profile) : t("配置模型")}
+              </span>
+              <span
+                title={
+                  editScope?.kind === "collection"
+                    ? editScope.collection.name
+                    : undefined
+                }
+              >
+                {editScope?.kind === "items"
+                  ? t("Scope: {count} selected papers", {
+                      count: editScope.items.length,
+                    })
+                  : editScope?.kind === "collection"
+                    ? t("Scope: {name}", { name: editScope.collection.name })
+                    : t("Scope: My Library")}
+              </span>
+              <span>
+                {t("Only current attachments are added ({count}).", {
+                  count: selectedContext.length,
+                })}
+              </span>
+            </div>
             <textarea
               ref={editRef}
+              readOnly={checkingEdit}
               aria-label={t("Edit message")}
               value={editing.text}
               onChange={(event) => setEditing({ ...editing, text: event.target.value })}
             />
             {editError && <p role="alert">{editError}</p>}
             <div className="zaichat-dialog-actions">
-              <button onClick={() => setEditing(undefined)}>{t("Cancel")}</button>
+              <button disabled={checkingEdit} onClick={dismissDialog}>
+                {t("Cancel")}
+              </button>
               <button
                 className="zaichat-primary-button"
-                disabled={!editing.text.trim() || snapshot.running}
+                disabled={
+                  checkingEdit || !editing.text.trim() || snapshot.running || blocked
+                }
                 onClick={() => void submitEdit()}
               >
-                {t("Edit & rerun")}
+                {t(checkingEdit ? "Checking scope…" : "Edit & rerun")}
               </button>
             </div>
           </div>
@@ -968,12 +1323,14 @@ export function ChatApp({
         <div
           className="zaichat-dialog-backdrop"
           role="presentation"
+          onKeyDown={(event) => handleDialogKey(event, dismissDialog)}
           onClick={(event) => {
-            if (event.target === event.currentTarget) setContextOpen(false);
+            if (event.target === event.currentTarget) dismissDialog();
           }}
         >
           <div
             className="zaichat-dialog zaichat-context-dialog"
+            ref={contextDialog}
             role="dialog"
             aria-modal="true"
             aria-label={t("Choose context")}
@@ -983,13 +1340,11 @@ export function ChatApp({
                 <strong>{t("Attach context")}</strong>
                 <span>{t("Only checked items are sent with your next message.")}</span>
               </div>
-              <button
-                aria-label={t("Close context")}
-                onClick={() => setContextOpen(false)}
-              >
+              <button aria-label={t("Close context")} onClick={dismissDialog}>
                 ×
               </button>
             </div>
+            {contextNotice && <div role="status">{contextNotice}</div>}
             <div className="zaichat-dialog-list zaichat-context-list">
               {available.length ? (
                 available.map((entry) => {
@@ -1001,17 +1356,22 @@ export function ChatApp({
                       <input
                         type="checkbox"
                         checked={selected}
-                        onChange={() =>
+                        onChange={() => {
+                          setContextNotice("");
+                          setSendError("");
                           setSelectedContext((values) =>
                             selected
                               ? values.filter((value) => value.id !== entry.id)
                               : [...values, entry],
-                          )
-                        }
+                          );
+                        }}
                       />
                       <span>
                         <strong>{contextKindLabel(entry.kind, t)}</strong>
                         {entry.label}
+                        {entry.kind === "selection" && (
+                          <small>{entry.ephemeralText?.slice(0, 100)}</small>
+                        )}
                       </span>
                     </label>
                   );
@@ -1025,18 +1385,22 @@ export function ChatApp({
               )}
             </div>
             <div className="zaichat-dialog-actions">
-              <button onClick={() => setContextTick((value) => value + 1)}>
-                {t("Refresh")}
-              </button>
+              <button onClick={refreshContext}>{t("Refresh")}</button>
               <button
                 disabled={!selectedContext.length}
-                onClick={() => setSelectedContext([])}
+                onClick={() => {
+                  setSelectedContext([]);
+                  setSendError("");
+                }}
               >
                 {t("Clear")}
               </button>
               <button
                 className="zaichat-primary-button"
-                onClick={() => setContextOpen(false)}
+                onClick={() => {
+                  setContextOpen(false);
+                  composerRef.current?.focus();
+                }}
               >
                 {t("Done")}
               </button>
@@ -1143,18 +1507,37 @@ async function copyText(win: Window, value: string): Promise<void> {
   }
 }
 
-function ApprovalCard({ manager, batch }: { manager: ChatManager; batch: any }) {
+function ApprovalCard({
+  manager,
+  batch,
+  disabled,
+}: {
+  manager: ChatManager;
+  batch: PendingWriteBatch;
+  disabled: boolean;
+}) {
   const t = useMenuText();
+  const [error, setError] = useState("");
+  const resolve = async (approve: boolean) => {
+    try {
+      setError("");
+      if (approve) await manager.approve(selected, batch.id);
+      else manager.reject(batch.id);
+    } catch (e) {
+      setError(t(e instanceof Error ? e.message : String(e)));
+    }
+  };
   const [selected, setSelected] = useState<string[]>(
-    batch.proposals.map((proposal: any) => proposal.id),
+    batch.proposals.map((proposal) => proposal.id),
   );
   return (
-    <div className="zaichat-approval zaichat-card">
+    <div className="zaichat-approval zaichat-card" tabIndex={-1}>
       <strong>{t("Approval required")}</strong>
-      {batch.proposals.map((proposal: any) => (
+      {batch.proposals.map((proposal) => (
         <label key={proposal.id}>
           <input
             type="checkbox"
+            disabled={disabled}
             checked={selected.includes(proposal.id)}
             onChange={() =>
               setSelected((values) =>
@@ -1164,14 +1547,21 @@ function ApprovalCard({ manager, batch }: { manager: ChatManager; batch: any }) 
               )
             }
           />{" "}
-          {proposal.label}
+          <span>{proposal.label}</span>
         </label>
       ))}
-      <div>
-        <button disabled={!selected.length} onClick={() => manager.approve(selected)}>
+      {error && <div role="alert">{error}</div>}
+      <div className="zaichat-dialog-actions">
+        <button
+          className="zaichat-primary-button"
+          disabled={disabled || !selected.length}
+          onClick={() => void resolve(true)}
+        >
           {t("Approve selected")}
         </button>{" "}
-        <button onClick={() => manager.reject()}>{t("Reject")}</button>
+        <button disabled={disabled} onClick={() => void resolve(false)}>
+          {t("Reject")}
+        </button>
       </div>
     </div>
   );

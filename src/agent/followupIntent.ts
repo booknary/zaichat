@@ -1,7 +1,13 @@
 import { StoredMessage } from "../core/types";
 
 export function isPagingFollowup(query: string): boolean {
-  return /^(?:请)?(?:继续|接着)(?:翻|查看|看|读).*(?:候选|剩余|下一页)|^(?:please\s+)?(?:continue|resume)\s+(?:paging|browsing|the remaining)/iu.test(
+  if (
+    /^(?:(?:请)?(?:继续|接着)?(?:翻页|(?:看|查看|翻到)?下一页(?:候选(?:文献)?)?)|(?:please\s+)?(?:show\s+(?:the\s+)?)?next\s+page(?:\s+please)?)[。.!！]?$/iu.test(
+      query.trim(),
+    )
+  )
+    return true;
+  return /^(?:请)?(?:继续|接着)(?:翻|查看|看|读)(?:完|一下)?(?:剩余|剩下的|后面|下一页)?\s*\d*\s*(?:条|个|篇)?候选|^(?:please\s+)?(?:continue|resume)\s+(?:(?:paging|browsing)(?:\s+(?:the\s+)?(?:remaining\s+)?(?:results|candidates))?|the remaining (?:results|candidates))[.!]?$/iu.test(
     query.trim(),
   );
 }

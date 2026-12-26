@@ -6,6 +6,7 @@ import { MenuLocaleContext } from "../src/ui/menuLocale";
 import { renderPreferences } from "../src/ui/preferences";
 import {
   normalizeModelProfile,
+  readModelProfiles,
   getPref,
   setPref,
   writeModelProfiles,
@@ -144,13 +145,19 @@ describe("Provider settings and model switching", function () {
   });
 
   it("edits independent profiles and creates a new form without reusing another provider's key", async function () {
+    this.timeout(30000);
     requireIsolation();
     const win = Zotero.getMainWindow();
     const previous = getPref("modelProfiles");
     const previousDefault = getPref("defaultModelProfileID");
     const probe = win.document.createElementNS("http://www.w3.org/1999/xhtml", "div");
     probe.id = "zaichat-preferences-root";
+    probe.className = "zaichat-preferences-root";
+    probe.style.cssText =
+      "position:fixed;top:15px;right:15px;height:620px;overflow:auto;";
     win.document.documentElement.append(probe);
+    probe.style.background = "Canvas";
+    probe.style.zIndex = "99999";
     try {
       const profile = normalizeModelProfile({
         id: "test-bailian",
@@ -186,6 +193,8 @@ describe("Provider settings and model switching", function () {
       const savedList = probe.querySelector(
         "#zaichat-pref-profiles",
       ) as HTMLSelectElement;
+      if (savedList.options[0].textContent?.split(profile.model).length !== 2)
+        throw new Error("Duplicate or missing model identifier in preferences");
       savedList.value = other.id;
       savedList.dispatchEvent(new win.Event("change", { bubbles: true }));
       const originalAlert = win.alert;
@@ -224,6 +233,89 @@ describe("Provider settings and model switching", function () {
         profile.model
       )
         throw new Error("Saved profile could not be reopened");
+      const savedKey = probe.querySelector("#zaichat-pref-key") as HTMLInputElement;
+      const base = probe.querySelector("#zaichat-pref-base-url") as HTMLInputElement;
+      const save = probe.querySelector("#zaichat-pref-save") as HTMLButtonElement;
+      if (savedKey.value || !savedKey.placeholder)
+        throw new Error("Saved credential was exposed or its hint is missing");
+      for (const width of [320, 480, 720]) {
+        probe.style.width = width + "px";
+        await Zotero.Promise.delay(60);
+        const bound = probe.getBoundingClientRect();
+        if (width !== 480) await captureUI(probe, "beta58-settings-" + width);
+        for (const entry of [
+          base,
+          savedKey,
+          probe.querySelector("#zaichat-pref-clear-key")!,
+        ]) {
+          const rect = entry.getBoundingClientRect();
+          if (!rect.width || rect.left < bound.left - 1 || rect.right > bound.right + 1)
+            throw new Error(
+              "Credential controls overflow at " +
+                width +
+                " " +
+                entry.id +
+                " x=" +
+                Math.round(rect.left - bound.left) +
+                " width=" +
+                Math.round(rect.width) +
+                " panel=" +
+                Math.round(bound.width),
+            );
+        }
+      }
+      const input = (control: HTMLInputElement, value: string) => {
+        control.value = value;
+        control.dispatchEvent(new win.Event("input", { bubbles: true }));
+      };
+      const current = () =>
+        readModelProfiles().find((entry) => entry.id === profile.id);
+      try {
+        win.alert = () => undefined;
+        input(base, profile.baseURL + "/same-service");
+        save.click();
+        if (current()?.apiKey !== profile.apiKey)
+          throw new Error("An endpoint path change discarded the saved credential");
+        base.value = "https://other.example/v1";
+        save.click();
+        if (current()?.baseURL === base.value)
+          throw new Error("Save bypassed the origin check without an input event");
+        input(base, base.value);
+        if (
+          savedKey.placeholder ||
+          savedKey.value ||
+          current()?.apiKey !== profile.apiKey
+        )
+          throw new Error(
+            "Changing origin did not isolate the draft from the saved profile",
+          );
+        input(savedKey, "synthetic-replacement");
+        input(base, "https://other.example:3443/v1");
+        if (savedKey.value) throw new Error("A port change reused a draft credential");
+        input(savedKey, "synthetic-replacement");
+        save.click();
+        if (current()?.apiKeyOrigin !== "https://other.example:3443" || savedKey.value)
+          throw new Error("A replacement credential was not bound to its origin");
+        (probe.querySelector("#zaichat-pref-clear-key") as HTMLButtonElement).click();
+        save.click();
+        if (current()?.apiKey) throw new Error("Explicit key removal was ignored");
+        input(savedKey, "synthetic-replacement");
+        const template = probe.querySelector(
+          "#zaichat-pref-platform",
+        ) as HTMLSelectElement;
+        template.value = "openai";
+        template.dispatchEvent(new win.Event("change", { bubbles: true }));
+        if (savedKey.value)
+          throw new Error("Changing platforms retained a draft credential");
+      } finally {
+        win.alert = originalAlert;
+      }
+    } catch (error) {
+      throw {
+        message: "Provider settings failed",
+        expected: "Isolated profile edits and responsive credential controls",
+        actual: String(error),
+      };
     } finally {
       setPref("modelProfiles", previous);
       setPref("defaultModelProfileID", previousDefault);

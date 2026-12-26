@@ -99,6 +99,81 @@ it("resolves exact collection membership and rejects removed collections", async
   await expect(applySearchScope({ refs })).rejects.toThrow("不可用");
 });
 
+it("blocks restricted reader selections without altering the unrestricted draft", async () => {
+  const f = fixture();
+  const draft = {
+    refs: { ...f.refs, hasEphemeralSelection: true },
+    ephemeralSelection: "transient selection",
+  };
+  expect(await applySearchScope(draft)).toBe(draft);
+  const searchScope = { kind: "collection" as const, collection: f.collection };
+  await expect(
+    applySearchScope({ ...draft, refs: { ...draft.refs, searchScope } }),
+  ).rejects.toThrow("Reader selection");
+  expect(draft.ephemeralSelection).toBe("transient selection");
+  await expect(
+    applySearchScope({ refs: { ...draft.refs, searchScope } }),
+  ).rejects.toThrow("Reader selection");
+  await expect(
+    applySearchScope({ ...draft, refs: { ...f.refs, searchScope } }),
+  ).rejects.toThrow("Reader selection");
+});
+
+it("reports all excluded context by kind and count without including its contents", async () => {
+  const f = fixture();
+  const outside = { libraryID: 1, itemKey: "PAPER1", title: "Sensitive title" };
+  const refs = {
+    searchScope: { kind: "collection" as const, collection: f.collection },
+    items: [outside, { libraryID: 2, itemKey: "PAPER30" }],
+    attachments: [outside],
+    notes: [outside],
+    annotations: [outside],
+    collections: [{ ...f.collection, libraryID: 2 }],
+  };
+  const result = applySearchScope({ refs });
+  await expect(result).rejects.toThrow(
+    "Item × 2, Attachment × 1, Note × 1, Annotation × 1, Collection × 1",
+  );
+  await expect(result).rejects.not.toThrow("Sensitive title");
+  expect(refs.items).toHaveLength(2);
+});
+
+it("keeps in-scope children, including annotations nested under attachments", async () => {
+  const f = fixture();
+  f.items.push({ ...f.items[30], id: 32, key: "ANNOT", parentItemID: 31 });
+  const refs = {
+    ...f.refs,
+    searchScope: { kind: "collection" as const, collection: f.collection },
+    items: [{ libraryID: 1, itemKey: "PAPER30" }],
+    attachments: [{ libraryID: 1, itemKey: "PDF" }],
+    annotations: [{ libraryID: 1, itemKey: "ANNOT" }],
+    collections: [f.collection],
+  };
+  const scoped = await applySearchScope({ refs });
+  expect(scoped.refs).toMatchObject(refs);
+  f.items[30].parentItemID = 1;
+  await expect(applySearchScope({ refs })).rejects.toThrow("Annotation × 1");
+});
+
+it("keeps the direct context cap and blocks explicit papers beyond it", async () => {
+  const f = fixture();
+  const items = f.items.slice(0, 30).map((item) => ({
+    libraryID: item.libraryID,
+    itemKey: item.key,
+  }));
+  const refs = { ...f.refs, searchScope: { kind: "items" as const, items } };
+  const scoped = await applySearchScope({ refs });
+  expect(scoped.scopeItemKeys).toHaveLength(30);
+  expect(scoped.refs.items).toEqual(items.slice(0, 20));
+  expect((await applySearchScope({ refs: scoped.refs })).refs).toEqual(scoped.refs);
+  await expect(
+    applySearchScope({ refs: { ...refs, items: [items[20]] } }),
+  ).rejects.toThrow("first 20");
+  await expect(
+    applySearchScope({ refs: { ...refs, collections: [f.collection] } }),
+  ).rejects.toThrow("Collection × 1");
+});
+
 it("filters author matches before pagination and leaves unrestricted reads unchanged", async () => {
   fixture();
   const reader = new DirectReader();

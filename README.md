@@ -4,13 +4,13 @@
 
 Search your Zotero library in everyday language, check numbered citations against the evidence, then select papers for a follow-up. You can start with titles and abstracts **without building a vector index**.
 
-[Download beta.60 XPI](https://github.com/booknary/zaichat/releases/download/v0.8.0-beta.60/zaichat-0.8.0-beta.60.xpi) · [Download video (1080p)](https://github.com/booknary/zaichat/releases/download/v0.8.0-beta.60/zaichat-beta60-guide-zh-CN-1080p.mp4) · [Release notes](https://github.com/booknary/zaichat/releases/tag/v0.8.0-beta.60) · [Provider setup](docs/provider-compatibility.md)
+[Download beta.60 XPI](https://github.com/booknary/zaichat/releases/download/v0.8.0-beta.60/zaichat-0.8.0-beta.60.xpi) · [Download video (1080p)](https://github.com/booknary/zaichat/releases/download/v0.8.0-beta.60/zaichat-beta60-guide-zh-CN-1080p-newvoice.mp4) · [Release notes](https://github.com/booknary/zaichat/releases/tag/v0.8.0-beta.60) · [Provider setup](docs/provider-compatibility.md)
 
 ### Video walkthrough · From a clue to a citation
 
-https://github.com/user-attachments/assets/4d8c6308-bb03-4baf-af8a-7e7797ebe8dd
+https://github.com/user-attachments/assets/b7c83188-d467-4498-a037-dfc40addebaa
 
-**03:12 · Mandarin audio and Chinese captions** · 00:18 Setup · 00:42 Vector search · 01:08 Local indexing · 01:55 Search and compare
+**03:12 · AI-generated Mandarin narration and Chinese captions** · 00:18 Setup · 00:42 Vector search · 01:08 Local indexing · 01:55 Search and compare
 
 The walkthrough uses fictional papers and simulates deployment, indexing and answers. Local indexing is optional. See the illustrated guide below for instructions in English.
 

@@ -4,13 +4,13 @@
 
 在 Zotero 里用自然语言找论文，点回答里的数字核对证据，再选几篇继续比较。可以直接从题名和摘要开始，**无需先建向量索引**。
 
-[下载 beta.60 安装包](https://github.com/booknary/zaichat/releases/download/v0.8.0-beta.60/zaichat-0.8.0-beta.60.xpi) · [下载高清教程（1080p）](https://github.com/booknary/zaichat/releases/download/v0.8.0-beta.60/zaichat-beta60-guide-zh-CN-1080p.mp4) · [版本说明](https://github.com/booknary/zaichat/releases/tag/v0.8.0-beta.60) · [模型配置](docs/provider-compatibility.md)
+[下载 beta.60 安装包](https://github.com/booknary/zaichat/releases/download/v0.8.0-beta.60/zaichat-0.8.0-beta.60.xpi) · [下载高清教程（1080p）](https://github.com/booknary/zaichat/releases/download/v0.8.0-beta.60/zaichat-beta60-guide-zh-CN-1080p-newvoice.mp4) · [版本说明](https://github.com/booknary/zaichat/releases/tag/v0.8.0-beta.60) · [模型配置](docs/provider-compatibility.md)
 
 ### 视频教程 · 从一句线索找回论文
 
-https://github.com/user-attachments/assets/4d8c6308-bb03-4baf-af8a-7e7797ebe8dd
+https://github.com/user-attachments/assets/b7c83188-d467-4498-a037-dfc40addebaa
 
-**03:12 · 中文旁白与字幕**　00:18 安装与连接 · 00:42 向量检索原理 · 01:08 本地建库 · 01:55 文献实操
+**03:12 · 中文 AI 配音与字幕**　00:18 安装与连接 · 00:42 向量检索原理 · 01:08 本地建库 · 01:55 文献实操
 
 演示使用虚构文献。模型下载、建库进度和回答均为模拟。只用普通检索时，可以跳过本地建库。
 
